@@ -24,11 +24,13 @@ import type { HistoricalFeed as HistoricalFeedType } from './feed/historical';
 import type { HeatmapLayer as HeatmapLayerType } from './world/heatmap';
 import { addAcarsMessage, clearAcars, resolveAcarsPending, subscribeAcars } from './aircraft/acars-store';
 import { getSettings, subscribeSettings, type VrQuality } from './core/settings';
+import { getPhoneArState, subscribePhoneAr } from './core/phone-ar';
 import { subscribeXr } from './core/xr';
 import { setupXrControllers } from './world/xr-controllers';
 import { XrBillboard } from './aircraft/xr-billboard';
 import { XrWristMenu } from './world/xr-wrist-menu';
 import { setupXrLocomotion } from './world/xr-locomotion';
+import { mountPhoneArOverlay } from './ui/phone-ar-overlay';
 import {
   attachRouteBatchPrefetcher,
   configureRoutesApi,
@@ -119,7 +121,8 @@ const labelRenderer = createLabelRenderer();
 const stereoEffect = new StereoEffect(world.renderer);
 function applyStereoMode(): void {
   const on = getSettings().stereo;
-  labelRenderer.domElement.style.display = on ? 'none' : '';
+  const phoneArOn = getPhoneArState().active || getPhoneArState().starting;
+  labelRenderer.domElement.style.display = on || phoneArOn ? 'none' : '';
   document.body.classList.toggle('stereo-on', on);
   if (!on) {
     world.renderer.setScissorTest(false);
@@ -202,7 +205,13 @@ subscribeXr((s) => {
     // is also off for the desktop view that follows session end.
     world.setPassthrough(s.presentingMode === 'ar');
   } else {
-    if (!getSettings().stereo) labelRenderer.domElement.style.display = '';
+    if (
+      !getSettings().stereo &&
+      !getPhoneArState().active &&
+      !getPhoneArState().starting
+    ) {
+      labelRenderer.domElement.style.display = '';
+    }
     world.camera.near = DESKTOP_NEAR;
     world.camera.updateProjectionMatrix();
     world.xrRoot.scale.setScalar(1);
@@ -283,6 +292,27 @@ subscribeAcars((hex) => {
 
 const aircraftList = createAircraftList(store);
 attachPanelToggle(store);
+
+const phoneArOverlay = mountPhoneArOverlay({
+  getAircraft: () => store.snapshot.values(),
+  onSelect: (hex) => {
+    aircraftList.setSelected(hex);
+    applySelection(hex);
+  },
+});
+
+subscribePhoneAr((s) => {
+  const on = s.active || s.starting;
+  document.body.classList.toggle('phone-ar-on', on);
+  controls.enabled = !on;
+  world.setPassthrough(on);
+  world.xrRoot.visible = !on;
+  if (on) {
+    labelRenderer.domElement.style.display = 'none';
+  } else if (!world.renderer.xr.isPresenting && !getSettings().stereo) {
+    labelRenderer.domElement.style.display = '';
+  }
+});
 
 // Voice scanner panel — VHF AM monitor. Opt-in via ENABLE_VOICE on
 // the server (entrypoint.sh emits window.VOICE_CONFIG). When disabled
@@ -1028,19 +1058,22 @@ function tick(t: number): void {
     fpsAccumMs = 0;
   }
 
-  if (followHex) {
+  const phoneArOn = getPhoneArState().active || getPhoneArState().starting;
+
+  if (followHex && !phoneArOn) {
     const pos = reconciler.positionOf(followHex);
     if (pos) controls.target.lerp(pos, FOLLOW_LERP);
-  } else if (returningHome) {
+  } else if (returningHome && !phoneArOn) {
     controls.target.lerp(HOME_TARGET, FOLLOW_LERP);
     if (controls.target.lengthSq() < 0.01) {
       controls.target.set(0, 0, 0);
       returningHome = false;
     }
   }
-  controls.update();
+  if (!phoneArOn) controls.update();
   reconciler.syncFrame();
   reconciler.updateLabelLOD();
+  phoneArOverlay.update(t);
   aircraftCount.textContent = `aircraft: ${reconciler.count}`;
 
   // Update the XR billboard only while an immersive session is active.
@@ -1072,7 +1105,7 @@ function tick(t: number): void {
     // renderer too; world-space sprite labels (xrBillboard above) carry
     // the per-aircraft text.
     world.renderer.render(world.scene, world.camera);
-  } else if (getSettings().stereo) {
+  } else if (getSettings().stereo && !phoneArOn) {
     // Put the zero-parallax plane on the orbit target and scale eye
     // separation with viewing distance, so the depth stays comfortable
     // whether zoomed out to the whole airspace or in on one aircraft.
@@ -1082,7 +1115,7 @@ function tick(t: number): void {
     stereoEffect.render(world.scene, world.camera);
   } else {
     world.renderer.render(world.scene, world.camera);
-    labelRenderer.render(world.scene, world.camera);
+    if (!phoneArOn) labelRenderer.render(world.scene, world.camera);
   }
 }
 

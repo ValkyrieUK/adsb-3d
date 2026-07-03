@@ -57,6 +57,197 @@ html, body {
   width: 100%;
   height: 100%;
   display: block;
+  z-index: 1;
+}
+
+.phone-ar-video {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+
+.phone-ar-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  overflow: hidden;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+.phone-ar-target-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.phone-ar-topbar {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 12px;
+  right: 12px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.phone-ar-status {
+  max-width: min(58vw, 360px);
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.phone-ar-controls {
+  display: flex;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.phone-ar-controls button {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.92);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.phone-ar-controls button:hover,
+.phone-ar-controls button:focus-visible {
+  border-color: rgba(255, 255, 255, 0.75);
+  outline: none;
+}
+
+.phone-ar-exit {
+  min-width: 56px !important;
+  color: #fff !important;
+  border-color: rgba(255, 107, 129, 0.65) !important;
+  background: rgba(80, 0, 20, 0.64) !important;
+}
+
+.phone-ar-reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 50%;
+  opacity: 0.65;
+}
+
+.phone-ar-reticle::before,
+.phone-ar-reticle::after {
+  content: '';
+  position: absolute;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.phone-ar-reticle::before {
+  left: -10px;
+  right: -10px;
+  top: 50%;
+  height: 1px;
+}
+
+.phone-ar-reticle::after {
+  top: -10px;
+  bottom: -10px;
+  left: 50%;
+  width: 1px;
+}
+
+.phone-ar-target {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 118px;
+  max-width: 190px;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--target-color, #4cc8ff) 78%, white 12%);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--target-color, #4cc8ff) 35%, transparent);
+  backdrop-filter: blur(7px);
+  pointer-events: auto;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.phone-ar-target-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--target-color, #4cc8ff);
+  box-shadow: 0 0 10px var(--target-color, #4cc8ff);
+  flex-shrink: 0;
+}
+
+.phone-ar-target-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.phone-ar-target-ident {
+  overflow: hidden;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.phone-ar-target-meta {
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.phone-ar-on {
+  background: #000;
+}
+
+body.phone-ar-on #hud,
+body.phone-ar-on #status,
+body.phone-ar-on #aircraft-panel,
+body.phone-ar-on #panel-toggle,
+body.phone-ar-on .settings-slot,
+body.phone-ar-on .settings-panel,
+body.phone-ar-on .voice-panel,
+body.phone-ar-on .acars-browser {
+  display: none !important;
 }
 
 #hud {

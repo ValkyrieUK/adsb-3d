@@ -192,14 +192,23 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     xrRoot.add(home);
   }
 
+  // Passthrough state. We stash the opaque sky + fog so AR modes can
+  // null them out and VR / desktop can restore identically. Tile layer
+  // is hidden via .visible (toggled in place — disposeTileLayer would
+  // throw away the textures we paid for on the way in).
+  let savedBackground: Color | null = scene.background instanceof Color ? scene.background : null;
+  let savedFog: FogExp2 | null = scene.fog instanceof FogExp2 ? scene.fog : null;
+
   // Live theme updates — mutate the same materials/colors in place so the
   // scene reflects a theme change without disposal or rebuilds. The
   // basemap and CSS2D labels handle themselves (CSS variables); only the
   // raw Three.js materials we own need to be touched here.
   subscribeTheme((tokens) => {
     const t = tokens.three;
-    (scene.background as Color).set(t.skyBg);
+    if (scene.background instanceof Color) scene.background.set(t.skyBg);
+    else if (savedBackground) savedBackground.set(t.skyBg);
     if (scene.fog instanceof FogExp2) scene.fog.color.set(t.skyBg);
+    else if (savedFog) savedFog.color.set(t.skyBg);
     for (const m of ringMaterials.major) m.color.set(t.rangeRingMajor);
     for (const m of ringMaterials.minor) m.color.set(t.rangeRingMinor);
     if (homeMaterial) homeMaterial.color.set(t.homeMarker);
@@ -229,12 +238,6 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   camera.position.set(0, 220, 280);
   camera.lookAt(0, 0, 0);
 
-  // Passthrough state. We stash the opaque sky + fog so AR mode can
-  // null them out and VR / desktop can restore identically. Tile layer
-  // is hidden via .visible (toggled in place — disposeTileLayer would
-  // throw away the textures we paid for on the way in).
-  let savedBackground: Color | null = scene.background instanceof Color ? scene.background : null;
-  let savedFog: FogExp2 | null = scene.fog instanceof FogExp2 ? scene.fog : null;
   // The active theme-subscriber above mutates these same instances on
   // theme change. We hold the references not the values, so re-reading
   // .color when restoring picks up any theme switch that happened

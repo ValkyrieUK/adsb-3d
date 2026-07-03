@@ -1,6 +1,12 @@
 import { getSettings, getDefaultSettings, updateSettings, type Settings } from '../core/settings';
 import { THEME_OPTIONS } from '../core/theme';
 import { enterAR, enterVR, exitVR, getXrState, subscribeXr } from '../core/xr';
+import {
+  getPhoneArState,
+  startPhoneAr,
+  stopPhoneAr,
+  subscribePhoneAr,
+} from '../core/phone-ar';
 
 // Gear button + popover panel. Mounted into a slot the host page provides
 // in the header (#settings-slot) and a panel container appended to <body>
@@ -149,10 +155,18 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
           if (s.presenting) await exitVR();
           else await enterVR();
         },
-        subscribe: (update) =>
-          subscribeXr((s) => {
+        subscribe: (update) => {
+          const sync = (): void => {
+            const s = getXrState();
+            const phone = getPhoneArState();
             if (s.presenting && s.presentingMode === 'vr') {
               update({ label: 'Exit VR', description: 'End the active immersive session.', disabled: false });
+            } else if (phone.active || phone.starting) {
+              update({
+                label: 'Enter VR',
+                description: 'Exit Phone AR first.',
+                disabled: true,
+              });
             } else if (s.presenting) {
               // An AR session is active — VR button is disabled until it ends.
               update({
@@ -175,31 +189,47 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
                 disabled: true,
               });
             }
-          }),
+          };
+          const unsubXr = subscribeXr(sync);
+          const unsubPhone = subscribePhoneAr(sync);
+          sync();
+          return () => {
+            unsubXr();
+            unsubPhone();
+          };
+        },
       },
       {
         kind: 'button',
         id: 'enter-ar',
-        label: 'Enter AR',
+        label: 'Headset AR',
         description: 'Passthrough mode — aircraft floating in your room. Quest 3, Vision Pro.',
         onClick: async () => {
           const s = getXrState();
           if (s.presenting) await exitVR();
           else await enterAR();
         },
-        subscribe: (update) =>
-          subscribeXr((s) => {
+        subscribe: (update) => {
+          const sync = (): void => {
+            const s = getXrState();
+            const phone = getPhoneArState();
             if (s.presenting && s.presentingMode === 'ar') {
               update({ label: 'Exit AR', description: 'End the active passthrough session.', disabled: false });
+            } else if (phone.active || phone.starting) {
+              update({
+                label: 'Headset AR',
+                description: 'Exit Phone AR first.',
+                disabled: true,
+              });
             } else if (s.presenting) {
               update({
-                label: 'Enter AR',
+                label: 'Headset AR',
                 description: 'Exit the VR session first.',
                 disabled: true,
               });
             } else if (s.arSupported) {
               update({
-                label: 'Enter AR',
+                label: 'Headset AR',
                 description:
                   s.lastError ??
                   'Passthrough mode — aircraft floating in your room. Quest 3, Vision Pro.',
@@ -207,12 +237,71 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
               });
             } else {
               update({
-                label: 'AR unavailable',
+                label: 'Headset AR unavailable',
                 description: 'This device does not support immersive-ar passthrough.',
                 disabled: true,
               });
             }
-          }),
+          };
+          const unsubXr = subscribeXr(sync);
+          const unsubPhone = subscribePhoneAr(sync);
+          sync();
+          return () => {
+            unsubXr();
+            unsubPhone();
+          };
+        },
+      },
+      {
+        kind: 'button',
+        id: 'enter-phone-ar',
+        label: 'Phone AR',
+        description: 'Rear-camera browser overlay for phones with GPS and motion sensors.',
+        onClick: async () => {
+          const s = getPhoneArState();
+          if (s.active || s.starting) stopPhoneAr();
+          else await startPhoneAr();
+        },
+        subscribe: (update) => {
+          const sync = (): void => {
+            const phone = getPhoneArState();
+            const xr = getXrState();
+            if (phone.active || phone.starting) {
+              update({
+                label: 'Exit Phone AR',
+                description: phone.lastError ?? 'Rear-camera aircraft overlay is active.',
+                disabled: false,
+              });
+            } else if (xr.presenting) {
+              update({
+                label: 'Phone AR',
+                description: 'Exit the immersive WebXR session first.',
+                disabled: true,
+              });
+            } else if (phone.supported) {
+              update({
+                label: 'Phone AR',
+                description:
+                  phone.lastError ??
+                  'Rear-camera browser overlay for phones with GPS and motion sensors.',
+                disabled: false,
+              });
+            } else {
+              update({
+                label: 'Phone AR unavailable',
+                description: phone.unavailableReason ?? 'Phone AR is not available in this browser.',
+                disabled: true,
+              });
+            }
+          };
+          const unsubPhone = subscribePhoneAr(sync);
+          const unsubXr = subscribeXr(sync);
+          sync();
+          return () => {
+            unsubPhone();
+            unsubXr();
+          };
+        },
       },
       {
         kind: 'choice',

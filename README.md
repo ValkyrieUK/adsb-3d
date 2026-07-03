@@ -52,11 +52,13 @@ basemaps below.
 
 **VR / AR (experimental)** — "Enter VR" opens an immersive WebXR
 session for any connected headset, with laser-pointer controllers, an
-in-VR wrist menu for settings, and thumbstick locomotion. "Enter AR"
+in-VR wrist menu for settings, and thumbstick locomotion. "Headset AR"
 opens a passthrough session on devices that support `immersive-ar`.
-Built without a real headset on hand, so issue reports are welcome.
-Side-by-side stereo (Cardboard) is still there for anything without
-WebXR.
+"Phone AR" is a separate mobile browser mode that shows the rear camera
+with aircraft tags projected from GPS + device orientation; it requires
+HTTPS and remains approximate because browser camera FOV and compass
+quality vary. See [docs/PHONE-AR.md](docs/PHONE-AR.md). Side-by-side
+stereo (Cardboard) is still there for anything without WebXR.
 
 **FAA aeronautical charts** (US only) — Sectional, Helicopter, IFR Low,
 IFR High, and a sectional + roads hybrid, served through the same tile

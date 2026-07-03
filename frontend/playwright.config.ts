@@ -12,6 +12,18 @@ import { defineConfig } from '@playwright/test';
 
 const localServerUrl = 'http://localhost:5175';
 const useLocalServer = !process.env.E2E_BASE_URL;
+const chromiumExecutablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined;
+const chromiumLaunchOptions = chromiumExecutablePath
+  ? {
+      executablePath: chromiumExecutablePath,
+      args: [
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--use-gl=swiftshader',
+      ],
+    }
+  : undefined;
 
 export default defineConfig({
   testDir: './tests-e2e',
@@ -23,6 +35,7 @@ export default defineConfig({
     baseURL: process.env.E2E_BASE_URL ?? localServerUrl,
     headless: true,
     viewport: { width: 1280, height: 800 },
+    launchOptions: chromiumLaunchOptions,
     // Trace on failure helps when the WebGL pipeline silently barfs.
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
