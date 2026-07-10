@@ -81,6 +81,9 @@ services:
   #     - DB_USER=adsb
   #     - DB_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD in your .env file}
   #     - COLLECTION_INTERVAL=5
+  #     - ADSBDB_ENABLED=true
+  #     - ADSBDB_CACHE_TTL=86400
+  #     - ADSBDB_NEGATIVE_TTL=600
   #   ports:
   #     - "8087:8000"
   #   depends_on:

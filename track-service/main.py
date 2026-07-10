@@ -23,6 +23,7 @@ import signal
 import logging
 import json
 import re
+from urllib.parse import quote
 
 # Configure logging
 logging.basicConfig(
@@ -31,6 +32,41 @@ logging.basicConfig(
     stream=sys.stdout
 )
 logger = logging.getLogger(__name__)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _env_int(name: str, default: int, minimum: int | None = None) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+        if minimum is not None and value < minimum:
+            raise ValueError(f"must be >= {minimum}")
+        return value
+    except (TypeError, ValueError) as e:
+        logger.warning(f"Invalid {name} env var ({e}); defaulting to {default}")
+        return default
+
+
+def _env_float(name: str, default: float, minimum: float | None = None) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+        if minimum is not None and value < minimum:
+            raise ValueError(f"must be >= {minimum}")
+        return value
+    except (TypeError, ValueError) as e:
+        logger.warning(f"Invalid {name} env var ({e}); defaulting to {default}")
+        return default
 
 # ============================================================================
 # FASTAPI APPLICATION
@@ -104,6 +140,25 @@ _route_circuit_failures = 0
 _route_circuit_open_until = 0.0
 ROUTE_CIRCUIT_THRESHOLD = 5
 ROUTE_CIRCUIT_BACKOFF = 120     # seconds
+
+# ADSBdb aircraft + route enrichment. Route data is intentionally kept in
+# memory/display-only; only durable airframe facts are written to
+# aircraft_metadata.
+ADSBDB_ENABLED = _env_bool('ADSBDB_ENABLED', False)
+ADSBDB_BASE_URL = os.getenv('ADSBDB_BASE_URL', 'https://api.adsbdb.com/v0').rstrip('/')
+ADSBDB_TIMEOUT = aiohttp.ClientTimeout(total=_env_float('ADSBDB_TIMEOUT_SECONDS', 4.0, 0.5))
+ADSBDB_CACHE_TTL = _env_int('ADSBDB_CACHE_TTL', 24 * 3600, 60)
+ADSBDB_NEGATIVE_TTL = _env_int('ADSBDB_NEGATIVE_TTL', 600, 30)
+ADSBDB_CACHE_MAX = _env_int('ADSBDB_CACHE_MAX', 5000, 100)
+ADSBDB_BATCH_LIMIT = _env_int('ADSBDB_BATCH_LIMIT', 50, 1)
+ADSBDB_METADATA_BULK_FETCH_MAX = _env_int('ADSBDB_METADATA_BULK_FETCH_MAX', 50, 0)
+
+adsbdb_aircraft_cache: dict = {}
+adsbdb_route_cache: dict = {}
+_adsbdb_circuit_failures = 0
+_adsbdb_circuit_open_until = 0.0
+ADSBDB_CIRCUIT_THRESHOLD = _env_int('ADSBDB_CIRCUIT_THRESHOLD', 5, 1)
+ADSBDB_CIRCUIT_BACKOFF = _env_int('ADSBDB_CIRCUIT_BACKOFF_SECONDS', 120, 1)
 
 
 def ensure_utc(dt: datetime) -> datetime:
@@ -960,6 +1015,262 @@ def _autodownsample_if_window_too_wide(
 _ICAO_RE = re.compile(r'^[0-9a-fA-F]{1,7}$')
 
 
+def _clean_str(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _adsbdb_cache_get(cache: dict, key: str):
+    if key not in cache:
+        return ...
+    data, ts = cache[key]
+    ttl = ADSBDB_NEGATIVE_TTL if data is None else ADSBDB_CACHE_TTL
+    if (datetime.now(timezone.utc).timestamp() - ts) >= ttl:
+        cache.pop(key, None)
+        return ...
+    return data
+
+
+def _adsbdb_cache_set(cache: dict, key: str, data) -> None:
+    now = datetime.now(timezone.utc).timestamp()
+    cache[key] = (data, now)
+    if len(cache) <= ADSBDB_CACHE_MAX:
+        return
+    oldest = sorted(cache, key=lambda k: cache[k][1])
+    for old_key in oldest[:len(cache) - ADSBDB_CACHE_MAX]:
+        cache.pop(old_key, None)
+
+
+def _adsbdb_airport_code(airport: dict | None) -> str | None:
+    if not isinstance(airport, dict):
+        return None
+    return _clean_str(airport.get("iata_code")) or _clean_str(airport.get("icao_code"))
+
+
+def _adsbdb_airport_icao(airport: dict | None) -> str | None:
+    if not isinstance(airport, dict):
+        return None
+    return _clean_str(airport.get("icao_code"))
+
+
+def _adsbdb_airport_name(airport: dict | None) -> str | None:
+    if not isinstance(airport, dict):
+        return None
+    return _clean_str(airport.get("name"))
+
+
+def _normalize_adsbdb_aircraft(raw: dict | None) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    mode_s = _clean_str(raw.get("mode_s"))
+    return {
+        "mode_s": mode_s.upper() if mode_s else None,
+        "registration": _clean_str(raw.get("registration")),
+        "icao_type": _clean_str(raw.get("icao_type")),
+        "type": _clean_str(raw.get("type")),
+        "manufacturer": _clean_str(raw.get("manufacturer")),
+        "registered_owner": _clean_str(raw.get("registered_owner")),
+        "registered_owner_operator_flag_code": _clean_str(raw.get("registered_owner_operator_flag_code")),
+        "registered_owner_country_name": _clean_str(raw.get("registered_owner_country_name")),
+        "registered_owner_country_iso_name": _clean_str(raw.get("registered_owner_country_iso_name")),
+        "url_photo": _clean_str(raw.get("url_photo")),
+        "url_photo_thumbnail": _clean_str(raw.get("url_photo_thumbnail")),
+        "source": "adsbdb",
+    }
+
+
+def _normalize_adsbdb_route(raw: dict | None) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    origin = raw.get("origin") if isinstance(raw.get("origin"), dict) else None
+    destination = raw.get("destination") if isinstance(raw.get("destination"), dict) else None
+    origin_code = _adsbdb_airport_code(origin)
+    destination_code = _adsbdb_airport_code(destination)
+    if not origin_code or not destination_code:
+        return None
+
+    airline = raw.get("airline") if isinstance(raw.get("airline"), dict) else {}
+    return {
+        "callsign": _clean_str(raw.get("callsign")) or _clean_str(raw.get("callsign_icao")),
+        "origin": origin_code,
+        "destination": destination_code,
+        "origin_name": _adsbdb_airport_name(origin),
+        "destination_name": _adsbdb_airport_name(destination),
+        "origin_icao": _adsbdb_airport_icao(origin),
+        "destination_icao": _adsbdb_airport_icao(destination),
+        "airline_name": _clean_str(airline.get("name")),
+        "airline_icao": _clean_str(airline.get("icao")),
+        "airline_iata": _clean_str(airline.get("iata")),
+        "source": "adsbdb",
+    }
+
+
+def _adsbdb_mark_success() -> None:
+    global _adsbdb_circuit_failures, _adsbdb_circuit_open_until
+    _adsbdb_circuit_failures = 0
+    _adsbdb_circuit_open_until = 0.0
+
+
+def _adsbdb_mark_failure() -> None:
+    global _adsbdb_circuit_failures, _adsbdb_circuit_open_until
+    _adsbdb_circuit_failures += 1
+    if _adsbdb_circuit_failures >= ADSBDB_CIRCUIT_THRESHOLD:
+        _adsbdb_circuit_open_until = time.monotonic() + ADSBDB_CIRCUIT_BACKOFF
+        logger.error(f"ADSBdb circuit opened for {ADSBDB_CIRCUIT_BACKOFF}s")
+
+
+async def _adsbdb_get(path: str) -> tuple[dict | None, str]:
+    """
+    Return (response, status) where status is ok, not_found, skipped, or error.
+    The caller decides whether a not_found should become a negative cache.
+    """
+    if not ADSBDB_ENABLED:
+        return None, "skipped"
+    if time.monotonic() < _adsbdb_circuit_open_until:
+        return None, "skipped"
+
+    url = f"{ADSBDB_BASE_URL}{path}"
+    try:
+        async with aiohttp.ClientSession(timeout=ADSBDB_TIMEOUT) as session:
+            async with session.get(url) as resp:
+                if resp.status == 404:
+                    _adsbdb_mark_success()
+                    return None, "not_found"
+                if resp.status != 200:
+                    raise ValueError(f"HTTP {resp.status}")
+                body = await resp.json()
+        _adsbdb_mark_success()
+        response = body.get("response") if isinstance(body, dict) else None
+        return (response if isinstance(response, dict) else None), "ok"
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        _adsbdb_mark_failure()
+        logger.warning(f"ADSBdb request failed for {path}: {e}")
+        return None, "error"
+
+
+async def _upsert_adsbdb_airframe_metadata(icao: str, aircraft: dict | None) -> None:
+    if not aircraft or db_pool is None:
+        return
+    registration = aircraft.get("registration")
+    aircraft_type = aircraft.get("icao_type")
+    type_description = aircraft.get("type")
+    owner_operator = aircraft.get("registered_owner")
+    if not (registration or aircraft_type or type_description or owner_operator):
+        return
+
+    try:
+        async with db_pool.acquire() as conn:
+            await conn.execute("""
+                INSERT INTO aircraft_metadata
+                    (icao, registration, aircraft_type, type_description,
+                     owner_operator, year, first_seen, last_seen, total_sightings)
+                VALUES ($1, $2, $3, $4, $5, NULL, NOW(), NOW(), 0)
+                ON CONFLICT (icao) DO UPDATE SET
+                    registration = COALESCE(EXCLUDED.registration, aircraft_metadata.registration),
+                    aircraft_type = COALESCE(EXCLUDED.aircraft_type, aircraft_metadata.aircraft_type),
+                    type_description = COALESCE(EXCLUDED.type_description, aircraft_metadata.type_description),
+                    owner_operator = COALESCE(EXCLUDED.owner_operator, aircraft_metadata.owner_operator)
+            """, icao.lower(), registration, aircraft_type, type_description, owner_operator)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.debug(f"ADSBdb metadata upsert failed for {icao}: {e}")
+
+
+async def _fetch_adsbdb_route(callsign: str | None) -> dict | None:
+    callsign = _clean_str(callsign)
+    if not callsign:
+        return None
+    key = callsign.upper()
+    cached = _adsbdb_cache_get(adsbdb_route_cache, key)
+    if cached is not ...:
+        return cached
+
+    response, status = await _adsbdb_get(f"/callsign/{quote(key)}")
+    if status == "not_found":
+        _adsbdb_cache_set(adsbdb_route_cache, key, None)
+        return None
+    if status != "ok" or not response:
+        return None
+
+    route = _normalize_adsbdb_route(response.get("flightroute"))
+    _adsbdb_cache_set(adsbdb_route_cache, key, route)
+    return route
+
+
+async def _fetch_adsbdb_enrichment(icao: str, callsign: str | None = None) -> dict:
+    icao_key = icao.lower()
+    callsign_key = (_clean_str(callsign) or "").upper() or None
+
+    aircraft = _adsbdb_cache_get(adsbdb_aircraft_cache, icao_key)
+    route = _adsbdb_cache_get(adsbdb_route_cache, callsign_key) if callsign_key else None
+
+    if aircraft is ...:
+        path = f"/aircraft/{quote(icao_key)}"
+        if callsign_key:
+            path = f"{path}?callsign={quote(callsign_key)}"
+        response, status = await _adsbdb_get(path)
+        if status == "not_found":
+            aircraft = None
+            _adsbdb_cache_set(adsbdb_aircraft_cache, icao_key, None)
+        elif status == "ok" and response:
+            aircraft = _normalize_adsbdb_aircraft(response.get("aircraft"))
+            _adsbdb_cache_set(adsbdb_aircraft_cache, icao_key, aircraft)
+            await _upsert_adsbdb_airframe_metadata(icao_key, aircraft)
+            if callsign_key:
+                route = _normalize_adsbdb_route(response.get("flightroute"))
+                _adsbdb_cache_set(adsbdb_route_cache, callsign_key, route)
+        else:
+            aircraft = None
+
+    if callsign_key and route is ...:
+        route = await _fetch_adsbdb_route(callsign_key)
+
+    return {
+        "hex": icao_key,
+        "callsign": callsign_key,
+        "aircraft": aircraft if aircraft is not ... else None,
+        "route": route if route is not ... else None,
+        "source": "adsbdb",
+        "enabled": ADSBDB_ENABLED,
+    }
+
+
+async def _fetch_adsbdb_enrichment_batch(items: list[tuple[str, str | None]], limit: int) -> dict:
+    results = {}
+    if limit <= 0:
+        return results
+    sem = asyncio.Semaphore(5)
+
+    async def fetch_one(icao: str, callsign: str | None):
+        async with sem:
+            return icao, await _fetch_adsbdb_enrichment(icao, callsign)
+
+    tasks = [fetch_one(icao, callsign) for icao, callsign in items[:limit]]
+    for result in await asyncio.gather(*tasks, return_exceptions=True):
+        if isinstance(result, Exception):
+            logger.debug(f"ADSBdb batch item failed: {result}")
+            continue
+        icao, payload = result
+        results[icao] = payload
+    return results
+
+
+def _adsbdb_cache_headers(payload: dict) -> dict:
+    positive = bool(payload.get("aircraft") or payload.get("route"))
+    max_age = ADSBDB_CACHE_TTL if positive else ADSBDB_NEGATIVE_TTL
+    etag_src = json.dumps(payload, sort_keys=True, default=str)
+    etag = '"' + hashlib.sha1(etag_src.encode()).hexdigest()[:16] + '"'
+    return {
+        "Cache-Control": f"public, max-age={max_age}",
+        "ETag": etag,
+    }
+
+
 @app.get("/tracks/{icao}")
 async def get_aircraft_track(
     icao: str,
@@ -1264,12 +1575,111 @@ async def get_metadata_bulk(payload: dict):
             }
             for row in rows
         }
+        missing = [h for h in hexes if h not in results]
+        if ADSBDB_ENABLED and missing and ADSBDB_METADATA_BULK_FETCH_MAX > 0:
+            enriched = await _fetch_adsbdb_enrichment_batch(
+                [(h, None) for h in missing],
+                ADSBDB_METADATA_BULK_FETCH_MAX
+            )
+            for hex_code, payload in enriched.items():
+                aircraft = payload.get("aircraft") if isinstance(payload, dict) else None
+                if not aircraft:
+                    continue
+                results[hex_code] = {
+                    'registration': aircraft.get('registration'),
+                    'aircraft_type': aircraft.get('icao_type'),
+                    'type_description': aircraft.get('type'),
+                    'owner_operator': aircraft.get('registered_owner'),
+                    'is_military': False,
+                }
         return {"results": results}
     except asyncio.TimeoutError:
         raise HTTPException(status_code=503, detail="Database pool acquisition timeout")
     except Exception as e:
         logger.error(f"Bulk metadata lookup failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/aircraft/enrichment/{icao}")
+async def get_aircraft_enrichment(
+    icao: str,
+    request: Request,
+    callsign: Optional[str] = Query(None, description="Optional callsign for route enrichment")
+):
+    """
+    Cached ADSBdb aircraft + route enrichment.
+
+    Aircraft facts are upserted into aircraft_metadata where the existing
+    schema can hold them. Route data stays in memory/display-only because
+    ADSBdb's route source does not allow copying into another database
+    without permission.
+    """
+    icao = icao.strip().lower()
+    if not _ICAO_RE.match(icao):
+        raise HTTPException(status_code=400, detail="icao must be 1-7 hex characters")
+
+    payload = await _fetch_adsbdb_enrichment(icao, callsign)
+    headers = _adsbdb_cache_headers(payload)
+    inm = request.headers.get("if-none-match")
+    if inm and inm == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    return JSONResponse(content=payload, headers=headers)
+
+
+@app.post("/aircraft/enrichment/batch")
+async def get_aircraft_enrichment_batch(body: dict):
+    """
+    Batch ADSBdb enrichment.
+
+    Accepts either {"aircraft": [{"hex": "...", "callsign": "..."}, ...]}
+    or {"hexes": ["abc123", ...]}. The batch is capped to keep public API
+    usage gentle; cache hits are still returned immediately.
+    """
+    raw_aircraft = body.get("aircraft")
+    raw_hexes = body.get("hexes")
+    items: list[tuple[str, str | None]] = []
+
+    if isinstance(raw_aircraft, list):
+        for item in raw_aircraft:
+            if not isinstance(item, dict):
+                continue
+            icao = _clean_str(item.get("hex") or item.get("icao"))
+            if not icao:
+                continue
+            icao = icao.lower()
+            if not _ICAO_RE.match(icao):
+                continue
+            items.append((icao, _clean_str(item.get("callsign"))))
+    elif isinstance(raw_hexes, list):
+        for raw in raw_hexes:
+            icao = _clean_str(raw)
+            if not icao:
+                continue
+            icao = icao.lower()
+            if not _ICAO_RE.match(icao):
+                continue
+            items.append((icao, None))
+    else:
+        raise HTTPException(status_code=400, detail="aircraft or hexes array required")
+
+    deduped = []
+    seen = set()
+    for icao, callsign in items:
+        key = (icao, callsign.upper() if callsign else None)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append((icao, callsign))
+
+    results = await _fetch_adsbdb_enrichment_batch(deduped, ADSBDB_BATCH_LIMIT)
+    return {
+        "results": results,
+        "requested_count": len(deduped),
+        "returned_count": len(results),
+        "limit": ADSBDB_BATCH_LIMIT,
+        "source": "adsbdb",
+        "enabled": ADSBDB_ENABLED,
+    }
 
 
 @app.get("/heatmap")
@@ -1846,6 +2256,21 @@ def _format_route_response(callsign: str, data: dict | None) -> dict:
     """Convert internal cache shape to API response shape."""
     if not data:
         return {"callsign": callsign, "origin": None, "destination": None, "source": "adsb.im"}
+    if data.get("source") == "adsbdb":
+        return {
+            "callsign": callsign,
+            "origin": data.get("origin"),
+            "destination": data.get("destination"),
+            "origin_name": data.get("origin_name"),
+            "destination_name": data.get("destination_name"),
+            "origin_icao": data.get("origin_icao"),
+            "destination_icao": data.get("destination_icao"),
+            "airline_name": data.get("airline_name"),
+            "airline_icao": data.get("airline_icao"),
+            "airline_iata": data.get("airline_iata"),
+            "plausible": True,
+            "source": "adsbdb",
+        }
     return {
         "callsign": callsign,
         "origin": data["origin"]["iata"] or data["origin"]["icao"],
@@ -1978,7 +2403,10 @@ def _route_cache_headers(payload: dict) -> dict:
     backfill arriving server-side reaches users sooner.
     """
     has_route = bool(payload.get("origin") and payload.get("destination"))
-    max_age = ROUTE_CACHE_TTL if has_route else ROUTE_NEGATIVE_TTL
+    if payload.get("source") == "adsbdb":
+        max_age = ADSBDB_CACHE_TTL if has_route else ADSBDB_NEGATIVE_TTL
+    else:
+        max_age = ROUTE_CACHE_TTL if has_route else ROUTE_NEGATIVE_TTL
     etag_src = f"{payload.get('callsign','')}|{payload.get('origin','')}|{payload.get('destination','')}"
     etag = '"' + hashlib.sha1(etag_src.encode()).hexdigest()[:16] + '"'
     return {
@@ -2000,10 +2428,17 @@ async def get_flight_route(callsign: str, request: Request):
 
     cached = _get_cached_route(callsign)
     if cached is not ...:
-        payload = _format_route_response(callsign, cached)
+        route_data = cached
     else:
         fetched = await _fetch_routes_from_adsb_im([callsign])
-        payload = _format_route_response(callsign, fetched.get(callsign))
+        route_data = fetched.get(callsign)
+
+    if not route_data:
+        adsbdb_route = await _fetch_adsbdb_route(callsign)
+        if adsbdb_route:
+            route_data = adsbdb_route
+
+    payload = _format_route_response(callsign, route_data)
 
     headers = _route_cache_headers(payload)
     inm = request.headers.get("if-none-match")

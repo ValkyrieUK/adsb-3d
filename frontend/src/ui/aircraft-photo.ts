@@ -8,6 +8,7 @@ interface PhotoInfo {
   largeUrl: string;
   link: string;
   photographer: string;
+  sourceLabel?: string;
 }
 
 interface PlanespottersResponse {
@@ -31,7 +32,8 @@ function readPhoto(json: PlanespottersResponse): PhotoInfo | null {
     thumbUrl,
     largeUrl: first.thumbnail_large?.src ?? thumbUrl,
     link: first.link ?? '',
-    photographer: first.photographer ?? ''
+    photographer: first.photographer ?? '',
+    sourceLabel: 'planespotters.net'
   };
 }
 

@@ -4,6 +4,13 @@ import { distanceFromHomeNm } from '../core/coords';
 import { HOME } from '../core/config';
 import { fetchPhoto, type PhotoInfo } from './aircraft-photo';
 import { ensureRoute, getRoute, type RouteInfo } from '../feed/routes';
+import {
+  ensureAircraftEnrichment,
+  getAircraftEnrichment,
+  type AircraftEnrichment,
+  type EnrichedAircraftInfo,
+  type EnrichedRouteInfo,
+} from '../feed/aircraft-enrichment';
 import { fmtAltitude, fmtDistance, fmtSpeed, fmtVerticalRate } from '../core/units';
 import { getAcarsMessages, getAcarsSummary, subscribeAcars, type AcarsPhase, type AcarsSummary } from '../aircraft/acars-store';
 import { getSettings, subscribeSettings } from '../core/settings';
@@ -124,7 +131,8 @@ export function createAircraftDetail(
 
   let selectedHex: string | null = null;
   let pendingRoute: string | null = null;
-  let pendingPhotoHex: string | null = null;
+  let pendingPhotoKey: string | null = null;
+  let pendingEnrichmentKey: string | null = null;
 
   closeBtn.addEventListener('click', () => options.onClear());
 
@@ -170,26 +178,75 @@ export function createAircraftDetail(
     }
     photoImg.src = info.thumbUrl;
     photoLink.href = info.link || '#';
-    photoCredit.textContent = info.photographer ? `© ${info.photographer} · planespotters.net` : 'planespotters.net';
+    const source = info.sourceLabel ?? 'planespotters.net';
+    photoCredit.textContent = info.photographer ? `© ${info.photographer} · ${source}` : source;
     photoLink.hidden = false;
   }
 
-  function updatePhoto(a: Aircraft): void {
-    if (pendingPhotoHex === a.hex) return;
-    pendingPhotoHex = a.hex;
+  function adsbdbPhoto(airframe: EnrichedAircraftInfo | null): PhotoInfo | null {
+    const thumb = airframe?.url_photo_thumbnail ?? airframe?.url_photo;
+    if (!thumb) return null;
+    return {
+      thumbUrl: thumb,
+      largeUrl: airframe?.url_photo ?? thumb,
+      link: airframe?.url_photo ?? thumb,
+      photographer: '',
+      sourceLabel: 'airport-data.com',
+    };
+  }
+
+  function updatePhoto(a: Aircraft, registration: string | null, fallback: PhotoInfo | null): void {
+    const key = `${a.hex}|${registration ?? ''}|${fallback?.thumbUrl ?? ''}`;
+    if (pendingPhotoKey === key) return;
+    pendingPhotoKey = key;
     photoLink.hidden = true; // hide while loading; pops in when resolved
     const targetHex = a.hex;
-    void fetchPhoto(a.hex, a.registration).then((info) => {
-      if (selectedHex === targetHex) showPhoto(info);
+    void fetchPhoto(a.hex, registration).then((info) => {
+      if (selectedHex === targetHex) showPhoto(info ?? fallback);
     });
   }
 
-  function updateRoute(a: Aircraft): void {
+  function enrichmentKey(a: Aircraft): string {
+    return `${a.hex}|${a.callsign ?? ''}`;
+  }
+
+  function updateEnrichment(a: Aircraft): AircraftEnrichment | null {
+    const cached = getAircraftEnrichment(a);
+    if (cached !== undefined) return cached;
+
+    const key = enrichmentKey(a);
+    if (pendingEnrichmentKey !== key) {
+      pendingEnrichmentKey = key;
+      const targetHex = a.hex;
+      const targetCallsign = a.callsign;
+      void ensureAircraftEnrichment(a).then(() => {
+        if (!selectedHex) return;
+        const current = store.snapshot.get(selectedHex);
+        if (current?.hex === targetHex && current.callsign === targetCallsign) render();
+      });
+    }
+    return null;
+  }
+
+  function routeFromEnrichment(route: EnrichedRouteInfo | null | undefined): RouteInfo | null {
+    if (!route?.origin || !route.destination) return null;
+    const out: RouteInfo = {
+      origin: route.origin,
+      destination: route.destination,
+      source: route.source,
+    };
+    if (route.origin_name) out.origin_name = route.origin_name;
+    if (route.destination_name) out.destination_name = route.destination_name;
+    return out;
+  }
+
+  function updateRoute(a: Aircraft, enrichment: AircraftEnrichment | null): void {
     const acars = getAcarsSummary(a.hex);
+    const adsbdbRoute = routeFromEnrichment(enrichment?.route);
     if (!a.callsign) {
       // No callsign means no adsb.im lookup is possible. ACARS may still
       // have given us a destination via flight/reg pending resolution.
-      applyCombinedRoute(null, acars);
+      applyCombinedRoute(null, acars, adsbdbRoute);
       pendingRoute = null;
       return;
     }
@@ -200,29 +257,37 @@ export function createAircraftDetail(
         const target = a.callsign;
         void ensureRoute(target).then(() => {
           if (selectedHex && store.snapshot.get(selectedHex)?.callsign === target) {
-            const sa = store.snapshot.get(selectedHex);
-            if (sa) updateRoute(sa);
+            render();
           }
         });
       }
       // Even before adsb.im responds, render what ACARS tells us so the
       // user gets the destination without waiting on the slow path.
-      applyCombinedRoute(null, acars);
+      applyCombinedRoute(null, acars, adsbdbRoute);
       return;
     }
-    applyCombinedRoute(cached, acars);
+    applyCombinedRoute(cached, acars, adsbdbRoute);
   }
 
-  function applyCombinedRoute(http: RouteInfo | null, acars: AcarsSummary | null): void {
-    // Precedence: ACARS destination wins over adsb.im. Origin from
-    // adsb.im (ACARS rarely carries it). ETA only from ACARS.
-    const destination = acars?.destination ?? http?.destination ?? null;
-    const origin = http?.origin ?? null;
+  function routeSourceLabel(source: string | null | undefined): string | null {
+    if (source === 'adsbdb') return 'ADSBdb';
+    if (source === 'adsb.im') return null;
+    return source ?? null;
+  }
+
+  function applyCombinedRoute(http: RouteInfo | null, acars: AcarsSummary | null, adsbdb: RouteInfo | null): void {
+    // Precedence: ACARS destination wins over HTTP route sources. Origin
+    // comes from the first available route source because ACARS rarely
+    // carries it. ADSBdb is the fallback when adsb.im has no match.
+    const route = http ?? adsbdb;
+    const destination = acars?.destination ?? route?.destination ?? null;
+    const origin = route?.origin ?? null;
     const acarsDestActive = !!(acars?.destination);
 
     if (!destination && !origin) {
       routeEl.hidden = true;
       routeNamesEl.hidden = true;
+      routeSourceEl.hidden = true;
       routeEtaEl.hidden = true;
       return;
     }
@@ -236,18 +301,21 @@ export function createAircraftDetail(
       routeSourceEl.hidden = false;
       routeSourceEl.title = 'Destination from ACARS datalink';
     } else {
-      routeSourceEl.hidden = true;
+      const source = routeSourceLabel(route?.source);
+      routeSourceEl.textContent = source ?? '';
+      routeSourceEl.hidden = !source;
+      routeSourceEl.title = source === 'ADSBdb' ? 'Route from ADSBdb display cache' : '';
     }
 
-    // Names line — only meaningful when adsb.im supplied them and its
+    // Names line — only meaningful when a route source supplied them and its
     // destination isn't being overridden by ACARS (otherwise the names
     // wouldn't match the ACARS code).
-    if (http && !acarsDestActive && (http.origin_name || http.destination_name)) {
-      routeNamesEl.innerHTML = `<span>${http.origin_name ?? ''}</span><span>${http.destination_name ?? ''}</span>`;
+    if (route && !acarsDestActive && (route.origin_name || route.destination_name)) {
+      routeNamesEl.innerHTML = `<span>${route.origin_name ?? ''}</span><span>${route.destination_name ?? ''}</span>`;
       routeNamesEl.hidden = false;
-    } else if (http && acarsDestActive && http.origin_name) {
-      // Origin from adsb.im is still trustworthy; show it alone.
-      routeNamesEl.innerHTML = `<span>${http.origin_name}</span><span></span>`;
+    } else if (route && acarsDestActive && route.origin_name) {
+      // Origin from the route source is still trustworthy; show it alone.
+      routeNamesEl.innerHTML = `<span>${route.origin_name}</span><span></span>`;
       routeNamesEl.hidden = false;
     } else {
       routeNamesEl.hidden = true;
@@ -311,24 +379,31 @@ export function createAircraftDetail(
     }
     root.hidden = false;
 
-    callsignEl.textContent = a.callsign ?? a.registration ?? a.hex.toUpperCase();
+    const enrichment = updateEnrichment(a);
+    const airframe = enrichment?.aircraft ?? null;
+    const registration = a.registration ?? airframe?.registration ?? null;
+    const typeCode = a.typeCode ?? airframe?.icao_type ?? null;
+    const description = a.description ?? airframe?.type ?? null;
+    const operator = a.operator ?? airframe?.registered_owner ?? null;
+
+    callsignEl.textContent = a.callsign ?? registration ?? a.hex.toUpperCase();
     hexEl.textContent = a.hex.toUpperCase();
 
     // Type: prefer the human description ("Boeing 737-800") and tuck the
     // ICAO designator on its own row when both are present. If we only have
     // the designator, show it as the primary type and skip the second row.
-    if (a.description && a.typeCode) {
-      typeEl.textContent = a.description;
-      icaoEl.textContent = a.typeCode;
+    if (description && typeCode) {
+      typeEl.textContent = description;
+      icaoEl.textContent = typeCode;
       icaoEl.hidden = false;
       icaoLabelEl.hidden = false;
     } else {
-      typeEl.textContent = a.description ?? a.typeCode ?? '—';
+      typeEl.textContent = description ?? typeCode ?? '—';
       icaoEl.hidden = true;
       icaoLabelEl.hidden = true;
     }
-    regEl.textContent = a.registration ?? '—';
-    setRow(operatorLabelEl, operatorEl, 'Operator', a.operator);
+    regEl.textContent = registration ?? '—';
+    setRow(operatorLabelEl, operatorEl, 'Operator', operator);
     setRow(classLabelEl, classEl, 'Class', categoryLabel(a.category));
     renderChips(a);
 
@@ -365,8 +440,8 @@ export function createAircraftDetail(
     updateAutopilot(a);
     updateAcars(a);
     updatePhase(a);
-    updateRoute(a);
-    updatePhoto(a);
+    updateRoute(a, enrichment);
+    updatePhoto(a, registration, adsbdbPhoto(airframe));
   }
 
   function fmtAcarsAge(timeIso: string): string {
@@ -522,7 +597,8 @@ export function createAircraftDetail(
     setSelected(hex) {
       selectedHex = hex;
       pendingRoute = null;
-      pendingPhotoHex = null;
+      pendingPhotoKey = null;
+      pendingEnrichmentKey = null;
       photoLink.hidden = true;
       photoImg.src = '';
       render();

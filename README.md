@@ -153,6 +153,10 @@ Parsing stops at the first missing `FEEDN_NAME`.
 | `ACARS_API_HOST` | `acars-service:8000` | nginx upstream |
 | `VOICE_EVENTS_HOST` | — | nginx upstream for `/voice/calls` + `/voice/ws` — what the frontend uses |
 | `VOICE_STREAM_HOST` | — | required when voice is on; point at any reachable `host:port` (legacy Icecast block, not played by the frontend) |
+| `ADSBDB_ENABLED` | `false` | Optional track-service enrichment via ADSBdb aircraft/route API |
+| `ADSBDB_BASE_URL` | `https://api.adsbdb.com/v0` | ADSBdb API base URL |
+| `ADSBDB_CACHE_TTL` | `86400` | Positive ADSBdb cache TTL in seconds |
+| `ADSBDB_NEGATIVE_TTL` | `600` | Negative ADSBdb cache TTL in seconds |
 
 **Multi-feed:** `FEEDN_NAME`, `FEEDN_LAT`, `FEEDN_LON`, `FEEDN_ALT`,
 `FEEDN_URL`, `FEEDN_COLOR`, `FEEDN_ACARS` — see [Multi-feed](#multi-feed).
@@ -244,6 +248,9 @@ docker compose -f docker-compose.dev.yml --project-directory . up --build -d
 - **readsb / dump1090-fa** — upstream Mode S/ADS-B decoder.
 - **planespotters.net** — aircraft photographs in the detail panel.
 - **adsb.im** — callsign → route resolution.
+- **ADSBdb** — optional cached aircraft/route enrichment. Airframe facts
+  may be stored in `aircraft_metadata`; route data is kept display-only in
+  cache unless separate permission is confirmed.
 - **OpenStreetMap, Carto, ESRI, OpenTopoMap** — basemap tile providers.
 - **[VFRMap](https://vfrmap.com)** — hosting for FAA Sectional / Helicopter
   / IFR Low / IFR High chart tiles, kept in sync with the FAA 56-day cycle.

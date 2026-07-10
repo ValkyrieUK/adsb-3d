@@ -16,6 +16,8 @@ Combined collector + REST API service for historical aircraft track data.
 - `/tracks/bulk/timelapse` - Bulk tracks for 3D visualization
 - `/aircraft/unique` - Unique aircraft statistics
 - `/aircraft/metadata/bulk` - Bulk metadata lookup by ICAO hex list
+- `/aircraft/enrichment/{icao}` - Cached ADSBdb aircraft + route enrichment
+- `/aircraft/enrichment/batch` - Batch ADSBdb enrichment
 - `/heatmap` - Aircraft-density heatmap over a time window
 - `/stats/summary` - Summary statistics
 - `/stats/rarity` - Aircraft rarity breakdown by total sightings
@@ -54,6 +56,13 @@ Combined collector + REST API service for historical aircraft track data.
 | `DB_PASSWORD` | - | Database password |
 | `COLLECTION_INTERVAL` | `5` | Polling interval (seconds) |
 | `RETENTION_DAYS` | `90` | Delete positions older than this many days |
+| `ADSBDB_ENABLED` | `false` | Enable ADSBdb aircraft/route enrichment |
+| `ADSBDB_BASE_URL` | `https://api.adsbdb.com/v0` | ADSBdb API base URL |
+| `ADSBDB_TIMEOUT_SECONDS` | `4` | ADSBdb request timeout |
+| `ADSBDB_CACHE_TTL` | `86400` | Positive ADSBdb cache TTL in seconds |
+| `ADSBDB_NEGATIVE_TTL` | `600` | Negative ADSBdb cache TTL in seconds |
+| `ADSBDB_BATCH_LIMIT` | `50` | Max items accepted by enrichment batch endpoint |
+| `ADSBDB_METADATA_BULK_FETCH_MAX` | `50` | Max missing metadata rows backfilled via ADSBdb per bulk metadata request |
 
 ## API Endpoints
 
@@ -96,6 +105,26 @@ Enriches position-only timelapse responses with registration, type, operator,
 and military flag. Hexes not present in the metadata table are silently omitted.
 
 Response: `{results: {<hex>: {registration, aircraft_type, type_description, owner_operator, is_military}}}`
+
+### ADSBdb Enrichment
+```
+GET /aircraft/enrichment/{icao}?callsign=<CALLSIGN>
+```
+Returns cached ADSBdb aircraft metadata and, when a callsign is supplied,
+route metadata. Airframe facts are upserted into `aircraft_metadata` where the
+existing schema can hold them. Route data stays in memory/display-only because
+the ADSBdb route source does not permit copying into another database without
+permission.
+
+Response: `{hex, callsign, aircraft, route, source: "adsbdb", enabled}`
+
+```
+POST /aircraft/enrichment/batch
+Content-Type: application/json
+
+{"aircraft": [{"hex": "46b823", "callsign": "AEE3DW"}]}
+```
+Batch form for low-volume prefetching. Capped by `ADSBDB_BATCH_LIMIT`.
 
 ### Unique Aircraft
 ```
@@ -184,11 +213,13 @@ Response: `{database_size, tables: [{schema, table, size}], compression: {enable
 GET /route/{callsign}
 ```
 Resolves one callsign to an origin/destination airport pair via the adsb.im
-routeset API. Results are cached in memory (1 h for positive, 5 min for
-negative). Sets `Cache-Control` and `ETag` response headers so the browser
-HTTP cache absorbs reloads; returns `304 Not Modified` when the ETag matches.
+routeset API, with ADSBdb as a cached fallback when adsb.im has no match.
+Results are cached in memory (1 h for positive adsb.im results, ADSBdb TTLs
+for ADSBdb results, 5 min for negative). Sets `Cache-Control` and `ETag`
+response headers so the browser HTTP cache absorbs reloads; returns
+`304 Not Modified` when the ETag matches.
 
-Response: `{callsign, origin, destination, origin_name, destination_name, origin_icao, destination_icao, plausible, source: "adsb.im"}`
+Response: `{callsign, origin, destination, origin_name, destination_name, origin_icao, destination_icao, plausible, source}`
 
 ### Batch Route Lookup
 ```

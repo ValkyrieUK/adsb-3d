@@ -35,6 +35,10 @@ import {
   clearRouteCache,
 } from './feed/routes';
 import {
+  configureAircraftEnrichmentApi,
+  clearAircraftEnrichmentCache,
+} from './feed/aircraft-enrichment';
+import {
   getActiveFeed,
   getFeeds,
   getFeedMode,
@@ -592,6 +596,7 @@ function applySubtitle(): void {
 
 function startSession(feed: Feed): FeedSession {
   configureRoutesApi(feed.apiBase);
+  configureAircraftEnrichmentApi(feed.apiBase);
   // Per-feed trail policy: local gets unlimited, others stay at the safe
   // 600 (see feeds.ts). Set this before LiveFeed starts pushing snapshots
   // so the very first appendTrail uses the right cap.
@@ -973,6 +978,7 @@ onFeedSwitch((next) => {
   // 3. Wipe shared caches that key off feed identity.
   store.clear();
   clearRouteCache();
+  clearAircraftEnrichmentCache();
   clearAcars();
   updateAcarsHud(null);
 
