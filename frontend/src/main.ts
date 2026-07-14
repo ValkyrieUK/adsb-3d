@@ -1047,7 +1047,7 @@ function tick(t: number): void {
   controls.update();
   reconciler.syncFrame();
   reconciler.updateLabelLOD();
-  aircraftCount.textContent = `aircraft: ${reconciler.count}`;
+  aircraftCount.textContent = `${reconciler.count}`;
 
   // Update the XR billboard only while an immersive session is active.
   // Outside of XR the CSS2D label + #panel-detail already cover the same

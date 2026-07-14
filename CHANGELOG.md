@@ -8,6 +8,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Command-center visual shell.** Rebuilt the application chrome around a
+  clear station → live metrics → scene → target rail → controls hierarchy.
+  The new responsive shell uses stronger typography, quieter glass surfaces,
+  clearer target-table density, and a compact command dock while preserving
+  every existing feature and DOM integration point.
+- **Live KPIs promoted.** Aircraft count, active-feed health, and render rate
+  now live in a dedicated glanceable rail instead of competing with playback
+  controls in the footer.
+- **Theme-aware refinement.** The visual system derives from the existing
+  theme tokens and has been checked in both Midnight Glass and Daylight modes,
+  including reduced-motion and narrow-screen layouts.
+
 ## [0.4.0] - 2026-05-28
 
 A frontend + backend performance and UX push. The headline goal was

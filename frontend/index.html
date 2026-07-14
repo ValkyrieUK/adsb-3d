@@ -3,12 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ADS-B 3D</title>
+    <meta name="theme-color" content="#061019" />
+    <meta name="description" content="Live three-dimensional ADS-B airspace intelligence." />
+    <title>ADS-B 3D — Live Airspace</title>
     <link rel="stylesheet" href="/src/style.css" />
     <script src="/config.js"></script>
   </head>
-  <body>
+  <body class="visual-v2">
     <canvas id="scene"></canvas>
+    <div class="visual-atmosphere" aria-hidden="true">
+      <span class="visual-grid"></span>
+      <span class="visual-vignette"></span>
+    </div>
     <div id="loading-overlay" class="loading-overlay" hidden>
       <div class="loading-card">
         <div class="loading-spinner" aria-hidden="true"></div>
@@ -16,27 +22,54 @@
         <div class="loading-detail" id="loading-detail"></div>
       </div>
     </div>
-    <header id="hud">
+    <header id="hud" aria-label="Station overview">
       <div class="hud-title">
-        <svg class="hud-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21 16v-2l-8-5V3.5C13 2.67 12.33 2 11.5 2S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" fill="currentColor"/>
-        </svg>
-        <span class="hud-wordmark">ADS-B 3D</span>
+        <span class="hud-brand-mark" aria-hidden="true">
+          <svg class="hud-icon" viewBox="0 0 24 24">
+            <path d="M21 16v-2l-8-5V3.5C13 2.67 12.33 2 11.5 2S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="hud-brand-copy">
+          <span class="hud-kicker">Live airspace intelligence</span>
+          <span class="hud-wordmark">ADS-B 3D</span>
+        </span>
         <span class="hud-live" aria-label="Live data feed">live</span>
       </div>
       <div class="hud-loc">
+        <span class="hud-loc-label">Receiver station</span>
         <div class="hud-loc-name" id="hud-loc-name">—</div>
         <div class="hud-loc-coords" id="hud-loc-coords">—</div>
+      </div>
+      <div class="hud-capabilities" aria-label="Available capabilities">
+        <span>3D scope</span>
+        <span>90-day replay</span>
+        <span>ADS-B</span>
       </div>
       <div class="hud-acars" id="hud-acars" hidden>
         <span class="hud-acars-dot"></span>
         <span class="hud-acars-label" id="hud-acars-label">acars</span>
       </div>
     </header>
+    <section id="scope-metrics" aria-label="Live scope metrics">
+      <article class="scope-metric scope-metric-primary">
+        <span class="scope-metric-label">Tracked now</span>
+        <strong id="aircraft-count">0</strong>
+        <span class="scope-metric-unit">aircraft</span>
+      </article>
+      <article class="scope-metric">
+        <span class="scope-metric-label">Active feed</span>
+        <strong id="feed-status">connecting…</strong>
+      </article>
+      <article class="scope-metric">
+        <span class="scope-metric-label">Render</span>
+        <strong id="frame-rate">— fps</strong>
+      </article>
+    </section>
     <span id="settings-slot" class="settings-slot"></span>
     <div id="voice-panel" class="voice-panel" hidden></div>
-    <footer id="status">
-      <div id="time-controls" class="time-controls" data-mode="live">
+    <footer id="status" aria-label="Scope controls">
+      <div class="status-primary">
+        <div id="time-controls" class="time-controls" data-mode="live">
         <div class="tc-mode" role="tablist" aria-label="Time mode">
           <button id="tc-mode-live" type="button" class="active" role="tab">Live</button>
           <button id="tc-mode-hist" type="button" role="tab">Historical</button>
@@ -57,31 +90,38 @@
             </label>
           </div>
         </div>
+        </div>
+        <span id="feed-selector" class="feed-selector" hidden></span>
       </div>
-      <span id="feed-selector" class="feed-selector" hidden></span>
-      <span id="feed-status">feed: …</span>
-      <span id="aircraft-count">aircraft: 0</span>
-      <span id="frame-rate">— fps</span>
-      <span id="clocks" class="clocks" title="Local · UTC">—:— · —:—Z</span>
-      <button id="share-btn" type="button" class="status-btn" title="Copy a shareable link">share</button>
-      <button id="recenter-btn" type="button" class="status-btn" title="Recenter view on home">recenter</button>
-      <span class="footer-links">
-        <a href="https://github.com/hook-365/adsb-3d" target="_blank" rel="noopener noreferrer" class="footer-link" title="Source on GitHub" aria-label="GitHub repository">github</a>
-        <a href="https://buymeacoffee.com/anthonyhook" target="_blank" rel="noopener noreferrer" class="footer-link footer-link-coffee" title="Support development" aria-label="Buy me a coffee">☕</a>
-      </span>
+      <div class="status-secondary">
+        <span id="clocks" class="clocks" title="Local · UTC">—:— · —:—Z</span>
+        <button id="share-btn" type="button" class="status-btn" title="Copy a shareable link">Share view</button>
+        <button id="recenter-btn" type="button" class="status-btn status-btn-accent" title="Recenter view on home">Recenter</button>
+        <span class="footer-links">
+          <a href="https://github.com/hook-365/adsb-3d" target="_blank" rel="noopener noreferrer" class="footer-link" title="Source on GitHub" aria-label="GitHub repository">Source</a>
+          <a href="https://buymeacoffee.com/anthonyhook" target="_blank" rel="noopener noreferrer" class="footer-link footer-link-coffee" title="Support development" aria-label="Buy me a coffee">☕</a>
+        </span>
+      </div>
       <span id="altitude-legend" class="altitude-legend"></span>
     </footer>
     <button id="panel-toggle" aria-label="Toggle aircraft list" aria-controls="aircraft-panel" aria-expanded="true">
       <span class="icon" aria-hidden="true"></span>
+      <span class="panel-toggle-label">Targets</span>
       <span class="badge" id="panel-toggle-count">0</span>
     </button>
     <aside id="aircraft-panel" aria-label="Aircraft list">
       <header>
         <div class="panel-title">
-          <span>Aircraft</span>
+          <span class="panel-heading">
+            <span class="panel-eyebrow">Live traffic</span>
+            <strong>Aircraft in range</strong>
+          </span>
           <span id="panel-count" class="panel-count">0</span>
         </div>
-        <input id="panel-search" type="search" placeholder="filter callsign / reg / hex" autocomplete="off" />
+        <label class="panel-search-wrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35m2.35-5.65a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <input id="panel-search" type="search" placeholder="Callsign, registration or hex" autocomplete="off" />
+        </label>
         <div class="panel-filters" id="panel-filters" role="tablist" aria-label="Filter by status">
           <button type="button" class="filter active" data-filter="all">All</button>
           <button type="button" class="filter" data-filter="air">Air</button>
