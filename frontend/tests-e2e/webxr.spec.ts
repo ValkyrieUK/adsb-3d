@@ -6,7 +6,7 @@
 //   - the page loads without console errors
 //   - the Settings panel exposes Enter VR + Enter AR action rows
 //   - clicking Enter VR drives navigator.xr.requestSession with the
-//     mode + requiredFeatures the app expects
+//     mode + optionalFeatures the app expects
 //   - clicking Enter AR drives the same with immersive-ar
 //
 // We deliberately do *not* try to fake an active XR session — Three.js's
@@ -138,11 +138,13 @@ test.describe('WebXR integration', () => {
     await page.waitForTimeout(200);
 
     const calls = await page.evaluate(
-      () => (window as unknown as { __xrCalls: Array<{ mode: string; init: { requiredFeatures?: string[] } }> }).__xrCalls,
+      () => (window as unknown as { __xrCalls: Array<{ mode: string; init: { optionalFeatures?: string[] } }> }).__xrCalls,
     );
     expect(calls.length).toBeGreaterThanOrEqual(1);
     expect(calls[0].mode).toBe('immersive-vr');
-    expect(calls[0].init.requiredFeatures).toContain('local-floor');
+    // local-floor is intentionally optional: runtimes that cannot grant it
+    // can still open the session and Three.js falls back to local space.
+    expect(calls[0].init.optionalFeatures).toContain('local-floor');
   });
 
   test('Enter AR requests an immersive-ar session', async ({ page }) => {
@@ -172,7 +174,7 @@ test.describe('WebXR integration', () => {
     await page.waitForTimeout(200);
 
     const calls = await page.evaluate(
-      () => (window as unknown as { __xrCalls: Array<{ mode: string; init: { requiredFeatures?: string[] } }> }).__xrCalls,
+      () => (window as unknown as { __xrCalls: Array<{ mode: string; init: { optionalFeatures?: string[] } }> }).__xrCalls,
     );
     expect(calls.some((c) => c.mode === 'immersive-ar')).toBe(true);
   });

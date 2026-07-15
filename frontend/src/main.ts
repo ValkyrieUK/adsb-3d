@@ -64,6 +64,7 @@ import { mountTimeControls } from './ui/time-controls';
 // the feature is enabled — it's a sizable chunk (audio decode + media
 // session UI) that deployments without ENABLE_VOICE never need to ship.
 import { showLoading, type LoadingHandle } from './ui/loading-overlay';
+import { mountOperationsShell } from './ui/operations-shell';
 import { attachPicking } from './interaction/picking';
 import { HOME, setHome } from './core/config';
 import { readSelectedHex, readTimeState, writeSelectedHex, writeTimeState } from './core/url-state';
@@ -287,6 +288,7 @@ subscribeAcars((hex) => {
 
 const aircraftList = createAircraftList(store);
 attachPanelToggle(store);
+mountOperationsShell(store);
 
 // Voice scanner panel — VHF AM monitor. Opt-in via ENABLE_VOICE on
 // the server (entrypoint.sh emits window.VOICE_CONFIG). When disabled

@@ -2,223 +2,281 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#061019" />
-    <meta name="description" content="Live three-dimensional ADS-B airspace intelligence." />
-    <title>ADS-B 3D — Live Airspace</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#071015" />
+    <meta name="description" content="A live three-dimensional view of the airspace around your receiver." />
+    <title>Airspace · Live ADS-B</title>
     <link rel="stylesheet" href="/src/style.css" />
     <script src="/config.js"></script>
   </head>
-  <body class="visual-v2">
-    <canvas id="scene"></canvas>
-    <div class="visual-atmosphere" aria-hidden="true">
-      <span class="visual-grid"></span>
-      <span class="visual-vignette"></span>
+  <body>
+    <a class="skip-link" href="#aircraft-panel">Skip to traffic</a>
+    <canvas id="scene" aria-label="Interactive three-dimensional airspace map"></canvas>
+
+    <div class="map-atmosphere" aria-hidden="true">
+      <span class="map-shade"></span>
+      <span class="map-grain"></span>
     </div>
-    <div id="loading-overlay" class="loading-overlay" hidden>
+
+    <div id="loading-overlay" class="loading-overlay" hidden role="status" aria-live="polite">
       <div class="loading-card">
-        <div class="loading-spinner" aria-hidden="true"></div>
-        <div class="loading-title" id="loading-title">Loading…</div>
-        <div class="loading-detail" id="loading-detail"></div>
+        <div class="loading-radar" aria-hidden="true"><i></i></div>
+        <div>
+          <div class="loading-kicker">Airspace network</div>
+          <div class="loading-title" id="loading-title">Connecting…</div>
+          <div class="loading-detail" id="loading-detail"></div>
+        </div>
       </div>
     </div>
-    <header id="hud" aria-label="Station overview">
-      <div class="hud-title">
-        <span class="hud-brand-mark" aria-hidden="true">
-          <svg class="hud-icon" viewBox="0 0 24 24">
-            <path d="M21 16v-2l-8-5V3.5C13 2.67 12.33 2 11.5 2S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" fill="currentColor"/>
+
+    <header id="hud" class="topbar" aria-label="Airspace overview">
+      <div class="brand-block">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32">
+            <path d="M16 3 19 13.2 28 18v2.8l-9-2.6-.7 7 3.5 2.2V29L16 27.6 10.2 29v-1.6l3.5-2.2-.7-7-9 2.6V18l9-4.8L16 3Z" fill="currentColor"/>
           </svg>
         </span>
-        <span class="hud-brand-copy">
-          <span class="hud-kicker">Live airspace intelligence</span>
-          <span class="hud-wordmark">ADS-B 3D</span>
+        <span class="brand-copy">
+          <span class="brand-name">Airspace</span>
+          <span class="brand-product">3D receiver view</span>
         </span>
-        <span class="hud-live" aria-label="Live data feed">live</span>
       </div>
-      <div class="hud-loc">
-        <span class="hud-loc-label">Receiver station</span>
-        <div class="hud-loc-name" id="hud-loc-name">—</div>
-        <div class="hud-loc-coords" id="hud-loc-coords">—</div>
+
+      <div class="station-block">
+        <span class="station-label">Listening from</span>
+        <strong class="hud-loc-name" id="hud-loc-name">—</strong>
+        <span class="hud-loc-coords" id="hud-loc-coords">—</span>
       </div>
-      <div class="hud-capabilities" aria-label="Available capabilities">
-        <span>3D scope</span>
-        <span>90-day replay</span>
-        <span>ADS-B</span>
+
+      <div class="topbar-status">
+        <span class="hud-live" aria-label="Feed state"><i aria-hidden="true"></i><b>live</b></span>
+        <span id="feed-status" class="warn">Connecting…</span>
+        <span id="hud-acars" class="hud-acars" hidden>
+          <i class="hud-acars-dot" aria-hidden="true"></i>
+          <span id="hud-acars-label">ACARS</span>
+        </span>
       </div>
-      <div class="hud-acars" id="hud-acars" hidden>
-        <span class="hud-acars-dot"></span>
-        <span class="hud-acars-label" id="hud-acars-label">acars</span>
+
+      <div class="topbar-actions">
+        <span id="clocks" class="clocks" title="Local time · UTC">—:— · —:—Z</span>
+        <button id="zen-btn" class="icon-button" type="button" title="Distraction-free map" aria-label="Toggle distraction-free map">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5m13 5h5v-5"/></svg>
+        </button>
+        <button id="help-btn" class="icon-button" type="button" title="Keyboard shortcuts" aria-label="Show keyboard shortcuts">?</button>
+        <span id="settings-slot" class="settings-slot"></span>
       </div>
     </header>
-    <section id="scope-metrics" aria-label="Live scope metrics">
-      <article class="scope-metric scope-metric-primary">
-        <span class="scope-metric-label">Tracked now</span>
+
+    <section id="scope-metrics" class="scope-metrics" aria-label="Live scope metrics">
+      <article class="metric-primary">
+        <span class="metric-label">On scope</span>
         <strong id="aircraft-count">0</strong>
-        <span class="scope-metric-unit">aircraft</span>
+        <span class="metric-unit">targets</span>
       </article>
-      <article class="scope-metric">
-        <span class="scope-metric-label">Active feed</span>
-        <strong id="feed-status">connecting…</strong>
+      <article>
+        <span class="metric-icon airborne" aria-hidden="true">↗</span>
+        <span><strong id="airborne-count">0</strong><small>airborne</small></span>
       </article>
-      <article class="scope-metric">
-        <span class="scope-metric-label">Render</span>
-        <strong id="frame-rate">— fps</strong>
+      <article>
+        <span class="metric-icon ground" aria-hidden="true">―</span>
+        <span><strong id="ground-count">0</strong><small>on ground</small></span>
+      </article>
+      <article>
+        <span class="metric-icon range" aria-hidden="true">◎</span>
+        <span><strong id="farthest-range">—</strong><small>farthest</small></span>
+      </article>
+      <article class="metric-render">
+        <span class="metric-icon render" aria-hidden="true">◇</span>
+        <span><strong id="frame-rate">— fps</strong><small>renderer</small></span>
       </article>
     </section>
-    <span id="settings-slot" class="settings-slot"></span>
-    <div id="voice-panel" class="voice-panel" hidden></div>
-    <footer id="status" aria-label="Scope controls">
-      <div class="status-primary">
-        <div id="time-controls" class="time-controls" data-mode="live">
-        <div class="tc-mode" role="tablist" aria-label="Time mode">
-          <button id="tc-mode-live" type="button" class="active" role="tab">Live</button>
-          <button id="tc-mode-hist" type="button" role="tab">Historical</button>
-        </div>
-        <div id="tc-expanded" class="tc-expanded" hidden>
-          <div id="tc-presets" class="tc-presets" aria-label="Window presets"></div>
-          <div class="tc-scrub">
-            <button id="tc-play" type="button" class="tc-play" aria-label="Play">▶</button>
-            <input id="tc-scrubber" class="tc-scrubber" type="range" min="0" max="1000" value="1000" aria-label="Playback cursor" />
-            <span id="tc-cursor" class="tc-cursor">—</span>
-          </div>
-          <div class="tc-meta">
-            <span id="tc-range" class="tc-range">—</span>
-            <div id="tc-rates" class="tc-rates" aria-label="Playback speed"></div>
-            <label class="tc-heatmap">
-              <input id="tc-heatmap" type="checkbox" />
-              <span>heatmap</span>
-            </label>
-          </div>
-        </div>
-        </div>
-        <span id="feed-selector" class="feed-selector" hidden></span>
-      </div>
-      <div class="status-secondary">
-        <span id="clocks" class="clocks" title="Local · UTC">—:— · —:—Z</span>
-        <button id="share-btn" type="button" class="status-btn" title="Copy a shareable link">Share view</button>
-        <button id="recenter-btn" type="button" class="status-btn status-btn-accent" title="Recenter view on home">Recenter</button>
-        <span class="footer-links">
-          <a href="https://github.com/hook-365/adsb-3d" target="_blank" rel="noopener noreferrer" class="footer-link" title="Source on GitHub" aria-label="GitHub repository">Source</a>
-          <a href="https://buymeacoffee.com/anthonyhook" target="_blank" rel="noopener noreferrer" class="footer-link footer-link-coffee" title="Support development" aria-label="Buy me a coffee">☕</a>
-        </span>
-      </div>
-      <span id="altitude-legend" class="altitude-legend"></span>
-    </footer>
-    <button id="panel-toggle" aria-label="Toggle aircraft list" aria-controls="aircraft-panel" aria-expanded="true">
-      <span class="icon" aria-hidden="true"></span>
-      <span class="panel-toggle-label">Targets</span>
-      <span class="badge" id="panel-toggle-count">0</span>
+
+    <button id="panel-toggle" class="traffic-toggle" type="button" aria-label="Toggle aircraft list" aria-controls="aircraft-panel" aria-expanded="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+      <span>Traffic</span>
+      <b id="panel-toggle-count">0</b>
     </button>
-    <aside id="aircraft-panel" aria-label="Aircraft list">
-      <header>
-        <div class="panel-title">
-          <span class="panel-heading">
-            <span class="panel-eyebrow">Live traffic</span>
-            <strong>Aircraft in range</strong>
-          </span>
+
+    <aside id="aircraft-panel" class="traffic-panel" aria-label="Aircraft list">
+      <header class="traffic-header">
+        <div class="traffic-heading">
+          <div>
+            <span class="section-kicker">Receiver traffic</span>
+            <h1>Aircraft nearby</h1>
+          </div>
           <span id="panel-count" class="panel-count">0</span>
         </div>
+
         <label class="panel-search-wrap">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35m2.35-5.65a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <input id="panel-search" type="search" placeholder="Callsign, registration or hex" autocomplete="off" />
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
+          <input id="panel-search" type="search" placeholder="Search flight, registration or hex" autocomplete="off" />
+          <kbd>/</kbd>
         </label>
-        <div class="panel-filters" id="panel-filters" role="tablist" aria-label="Filter by status">
+
+        <div class="panel-filters" id="panel-filters" role="tablist" aria-label="Filter traffic">
           <button type="button" class="filter active" data-filter="all">All</button>
-          <button type="button" class="filter" data-filter="air">Air</button>
+          <button type="button" class="filter" data-filter="air">Airborne</button>
           <button type="button" class="filter" data-filter="ground">Ground</button>
-          <button type="button" class="filter" data-filter="mil">Mil</button>
-          <button type="button" class="filter" data-filter="emerg">Emerg</button>
+          <button type="button" class="filter" data-filter="mil">Military</button>
+          <button type="button" class="filter filter-alert" data-filter="emerg">Alert</button>
         </div>
       </header>
-      <div class="panel-cols" role="row">
+
+      <div class="panel-cols" role="row" aria-label="Sort aircraft">
         <button class="col col-flight" data-sort="flight">Flight</button>
-        <button class="col col-alt" data-sort="alt">Alt</button>
-        <button class="col col-spd" data-sort="spd">Spd</button>
-        <button class="col col-dist" data-sort="dist">Dist</button>
+        <button class="col col-alt" data-sort="alt">Altitude</button>
+        <button class="col col-spd" data-sort="spd">Speed</button>
+        <button class="col col-dist" data-sort="dist">Range</button>
       </div>
-      <ul id="panel-list" role="list"></ul>
+      <ul id="panel-list" role="list" aria-live="polite"></ul>
+      <footer class="traffic-footer">
+        <span>Click a target to follow</span>
+        <span><kbd>R</kbd> reset view</span>
+      </footer>
     </aside>
-    <section id="panel-detail" hidden>
-      <header>
+
+    <section id="panel-detail" class="detail-panel" hidden aria-label="Selected aircraft">
+      <header class="detail-header">
         <div class="ident">
+          <span class="detail-eyebrow">Following target</span>
           <span class="callsign" id="detail-callsign"></span>
           <span class="hex" id="detail-hex"></span>
         </div>
         <div class="detail-actions">
-          <button class="detail-share" id="detail-share" aria-label="Copy a shareable link to this aircraft" title="Copy share link">🔗</button>
-          <button class="close" id="detail-close" aria-label="Clear selection">×</button>
+          <button class="detail-share" id="detail-share" type="button" aria-label="Copy aircraft link" title="Copy aircraft link">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/></svg>
+          </button>
+          <button class="close" id="detail-close" type="button" aria-label="Stop following">×</button>
         </div>
       </header>
+
       <a class="photo" id="detail-photo" hidden target="_blank" rel="noopener noreferrer">
         <img id="detail-photo-img" alt="" />
         <span class="photo-credit" id="detail-photo-credit"></span>
       </a>
+
       <div class="phase-row" id="detail-phase-row" hidden>
         <span class="phase-chip" id="detail-phase"></span>
         <span class="phase-at" id="detail-phase-at"></span>
       </div>
       <div class="route" id="detail-route" hidden>
         <span class="airport" id="detail-origin"></span>
-        <span class="arrow">→</span>
+        <span class="route-line" aria-hidden="true"><i></i></span>
         <span class="airport" id="detail-destination"></span>
         <span class="route-source" id="detail-route-source" hidden></span>
       </div>
       <div class="route-names" id="detail-route-names" hidden></div>
       <div class="route-eta" id="detail-route-eta" hidden></div>
       <div class="chips" id="detail-chips" hidden></div>
+
       <section class="airframe" id="detail-airframe">
         <h3>Airframe</h3>
         <dl class="grid">
           <dt>Type</dt><dd id="detail-type">—</dd>
-          <dt id="detail-icao-label" hidden>ICAO</dt><dd id="detail-icao" hidden>—</dd>
-          <dt>Reg.</dt><dd id="detail-reg">—</dd>
+          <dt id="detail-icao-label" hidden>ICAO type</dt><dd id="detail-icao" hidden>—</dd>
+          <dt>Registration</dt><dd id="detail-reg">—</dd>
           <dt id="detail-operator-label" hidden>Operator</dt><dd id="detail-operator" hidden>—</dd>
           <dt id="detail-class-label" hidden>Class</dt><dd id="detail-class" hidden>—</dd>
         </dl>
       </section>
-      <dl class="grid">
-        <dt>Alt</dt><dd id="detail-alt">—</dd>
-        <dt>Vert.</dt><dd id="detail-vrate">—</dd>
-        <dt>Spd</dt><dd id="detail-spd">—</dd>
-        <dt>Hdg</dt><dd id="detail-hdg">—</dd>
-        <dt>Sqk</dt><dd id="detail-squawk">—</dd>
-        <dt>Pos</dt><dd id="detail-pos">—</dd>
-        <dt>Range</dt><dd id="detail-range">—</dd>
-        <dt>Seen</dt><dd id="detail-seen">—</dd>
-      </dl>
+
+      <section class="telemetry-section">
+        <h3>Live telemetry</h3>
+        <dl class="grid telemetry-grid">
+          <dt>Altitude</dt><dd id="detail-alt">—</dd>
+          <dt>Vertical rate</dt><dd id="detail-vrate">—</dd>
+          <dt>Ground speed</dt><dd id="detail-spd">—</dd>
+          <dt>Heading</dt><dd id="detail-hdg">—</dd>
+          <dt>Squawk</dt><dd id="detail-squawk">—</dd>
+          <dt>Position</dt><dd id="detail-pos">—</dd>
+          <dt>Range</dt><dd id="detail-range">—</dd>
+          <dt>Last seen</dt><dd id="detail-seen">—</dd>
+        </dl>
+      </section>
+
       <section class="autopilot" id="detail-autopilot" hidden>
-        <h3>Autopilot</h3>
+        <h3>Autopilot intent</h3>
         <dl class="grid">
-          <dt id="detail-ap-alt-label">Sel. Alt</dt><dd id="detail-ap-alt">—</dd>
-          <dt id="detail-ap-hdg-label">Sel. Hdg</dt><dd id="detail-ap-hdg">—</dd>
+          <dt id="detail-ap-alt-label">Selected altitude</dt><dd id="detail-ap-alt">—</dd>
+          <dt id="detail-ap-hdg-label">Selected heading</dt><dd id="detail-ap-hdg">—</dd>
           <dt id="detail-ap-qnh-label">QNH</dt><dd id="detail-ap-qnh">—</dd>
           <dt id="detail-ap-modes-label">Modes</dt><dd id="detail-ap-modes">—</dd>
         </dl>
       </section>
+
       <section class="acars" id="detail-acars" hidden>
-        <h3>ACARS <span class="count" id="detail-acars-count">0</span></h3>
+        <h3>ACARS messages <span class="count" id="detail-acars-count">0</span></h3>
         <ul id="detail-acars-list"></ul>
       </section>
     </section>
+
+    <footer id="status" class="control-deck" aria-label="Map and time controls">
+      <div class="control-deck-main">
+        <div id="time-controls" class="time-controls" data-mode="live">
+          <div class="tc-mode" role="tablist" aria-label="Time mode">
+            <button id="tc-mode-live" type="button" class="active" role="tab"><i aria-hidden="true"></i>Live</button>
+            <button id="tc-mode-hist" type="button" role="tab">Replay</button>
+          </div>
+          <div id="tc-expanded" class="tc-expanded" hidden>
+            <div id="tc-presets" class="tc-presets" aria-label="Replay window"></div>
+            <div class="tc-scrub">
+              <button id="tc-play" type="button" class="tc-play" aria-label="Play">▶</button>
+              <input id="tc-scrubber" class="tc-scrubber" type="range" min="0" max="1000" value="1000" aria-label="Replay time" />
+              <span id="tc-cursor" class="tc-cursor">—</span>
+            </div>
+            <div class="tc-meta">
+              <span id="tc-range" class="tc-range">—</span>
+              <div id="tc-rates" class="tc-rates" aria-label="Replay speed"></div>
+              <label class="tc-heatmap"><input id="tc-heatmap" type="checkbox" /><span>Density</span></label>
+            </div>
+          </div>
+        </div>
+        <span id="feed-selector" class="feed-selector" hidden></span>
+      </div>
+
+      <div class="control-deck-actions">
+        <span id="altitude-legend" class="altitude-legend"></span>
+        <button id="share-btn" type="button" class="deck-button" title="Copy this view">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/></svg>
+          <span>Share</span>
+        </button>
+        <button id="recenter-btn" type="button" class="deck-button deck-primary" title="Recenter on receiver">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
+          <span>Recenter</span>
+        </button>
+      </div>
+    </footer>
+
+    <div id="shortcut-dialog" class="shortcut-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="shortcut-title">
+      <button class="shortcut-backdrop" type="button" aria-label="Close keyboard shortcuts"></button>
+      <section>
+        <header><div><span class="section-kicker">Navigate faster</span><h2 id="shortcut-title">Keyboard shortcuts</h2></div><button class="shortcut-close" type="button" aria-label="Close">×</button></header>
+        <dl>
+          <dt><kbd>/</kbd></dt><dd>Search traffic</dd>
+          <dt><kbd>R</kbd></dt><dd>Recenter on receiver</dd>
+          <dt><kbd>F</kbd></dt><dd>Distraction-free map</dd>
+          <dt><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></dt><dd>Pan across the map</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Close the active panel</dd>
+        </dl>
+      </section>
+    </div>
+
     <div id="acars-browser" class="acars-browser" hidden role="dialog" aria-label="ACARS message browser">
       <div class="acars-backdrop" id="acars-backdrop"></div>
       <section class="acars-panel">
         <header>
-          <div class="acars-title">
-            <h2>ACARS messages</h2>
-            <span class="acars-counts" id="acars-browser-counts">0 / 0</span>
-          </div>
+          <div class="acars-title"><h2>ACARS messages</h2><span class="acars-counts" id="acars-browser-counts">0 / 0</span></div>
           <button class="acars-close" id="acars-browser-close" type="button" aria-label="Close">×</button>
         </header>
         <div class="acars-toolbar">
-          <input type="search" id="acars-browser-search" placeholder="filter text · flight · reg · label" autocomplete="off" />
-          <select id="acars-browser-label" aria-label="Filter by label">
-            <option value="">All labels</option>
-          </select>
+          <input type="search" id="acars-browser-search" placeholder="Filter text, flight, registration or label" autocomplete="off" />
+          <select id="acars-browser-label" aria-label="Filter by label"><option value="">All labels</option></select>
         </div>
         <ul class="acars-rows" id="acars-browser-rows" role="list"></ul>
       </section>
     </div>
+
+    <div id="voice-panel" class="voice-panel" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

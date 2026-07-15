@@ -12,6 +12,9 @@ import { defineConfig } from '@playwright/test';
 
 const localServerUrl = 'http://localhost:5175';
 const useLocalServer = !process.env.E2E_BASE_URL;
+const launchArgs = process.env.E2E_DISABLE_WEBGL === '1'
+  ? ['--disable-gpu', '--disable-software-rasterizer']
+  : [];
 
 export default defineConfig({
   testDir: './tests-e2e',
@@ -21,6 +24,11 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL: process.env.E2E_BASE_URL ?? localServerUrl,
+    ignoreHTTPSErrors: true,
+    // Useful in stripped-down containers where Playwright's headless-shell
+    // build is unavailable but a managed Chromium installation is present.
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    launchOptions: { args: launchArgs },
     headless: true,
     viewport: { width: 1280, height: 800 },
     // Trace on failure helps when the WebGL pipeline silently barfs.
