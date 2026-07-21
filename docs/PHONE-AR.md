@@ -1,9 +1,10 @@
 # Phone AR
 
 Phone AR is a browser-only camera overlay for standing outside with a
-phone and looking for traffic in the sky. It is separate from headset
-WebXR AR: it uses the rear camera, geolocation, and phone orientation
-sensors instead of `navigator.xr`.
+phone and looking for traffic in the sky. It is separate from Floor AR,
+the WebXR mode that places the full 3D scene on a real floor like
+Google's AR animals. Phone AR uses the rear camera, geolocation, and
+phone orientation sensors instead of `navigator.xr`.
 
 ## Requirements
 
@@ -43,4 +44,3 @@ precision sighting instrument.
 
 If the overlay is obviously offset, use the heading nudge controls while
 pointing at a known aircraft, runway direction, or landmark.
-

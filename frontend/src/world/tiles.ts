@@ -11,7 +11,7 @@ import {
   Vector3
 } from 'three';
 import { HOME, RANGE_NM } from '../core/config';
-import { toScene } from '../core/coords';
+import { distanceFromHomeNm, toScene } from '../core/coords';
 
 // Web Mercator basemap. nginx proxies /tiles/{provider}/{z}/{y}/{x} with a
 // local on-disk cache pre-warmed by entrypoint.sh at zoom 8. Other zooms
@@ -81,14 +81,91 @@ const TILE_NM_AT_HOME = (() => {
 })();
 
 const tmpV = new Vector3();
-function projectCorner(lat: number, lon: number, target: Float32Array, offset: number, dropY: number): void {
+function projectCorner(
+  lat: number,
+  lon: number,
+  target: Float32Array,
+  offset: number,
+  dropY: number,
+  perspective: TileLayerPerspective,
+): void {
   toScene(lat, lon, 0, tmpV);
   target[offset] = tmpV.x;
-  target[offset + 1] = dropY;
+  target[offset + 1] = dropY + surfaceBowl(distanceFromHomeNm(lat, lon), perspective);
   target[offset + 2] = tmpV.z;
 }
 
-function buildTileMesh(z: number, x: number, y: number, texture: Texture, dropY: number): Mesh {
+export type TileLayerPerspective = 'flat' | 'globe';
+
+function surfaceBowl(distanceNm: number, perspective: TileLayerPerspective): number {
+  if (perspective === 'flat') return 0;
+  const normalized = Math.min(distanceNm / RANGE_NM, 1);
+  // A gentle bowl, not a full planetary curve. Enough to sell the Google
+  // Earth-style presentation without making local traffic unreadable.
+  return -Math.pow(normalized, 2) * 4.5;
+}
+
+type TileShader = Parameters<NonNullable<MeshBasicMaterial['onBeforeCompile']>>[0];
+type TileUniform = { value: number };
+
+function installTileClipShader(material: MeshBasicMaterial): void {
+  material.onBeforeCompile = (shader: TileShader) => {
+    const clipUniform: TileUniform = {
+      value: typeof material.userData.clipRadius === 'number'
+        ? material.userData.clipRadius
+        : -1,
+    };
+    shader.uniforms.uTileClipRadius = clipUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec2 vTileLocal;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvTileLocal = position.xz;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform float uTileClipRadius;\nvarying vec2 vTileLocal;',
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        '#include <clipping_planes_fragment>\nif (uTileClipRadius > 0.0 && length(vTileLocal) > uTileClipRadius) discard;',
+      );
+    material.userData.clipUniform = clipUniform;
+  };
+}
+
+function applyTileMaterialOpacity(material: MeshBasicMaterial, opacity: number): void {
+  const next = Math.max(0, Math.min(1, opacity));
+  material.opacity = next;
+  material.transparent = next < 1;
+  material.needsUpdate = true;
+}
+
+function applyTileMaterialClip(material: MeshBasicMaterial, clipRadius: number | null): void {
+  const value = clipRadius ?? -1;
+  material.userData.clipRadius = value;
+  const uniform = material.userData.clipUniform as TileUniform | undefined;
+  if (uniform) {
+    uniform.value = value;
+  } else {
+    material.needsUpdate = true;
+  }
+}
+
+function buildTileMesh(
+  z: number,
+  x: number,
+  y: number,
+  texture: Texture,
+  dropY: number,
+  opacity: number,
+  clipRadius: number | null,
+  perspective: TileLayerPerspective,
+): Mesh {
   const west = tileXToLon(x, z);
   const east = tileXToLon(x + 1, z);
   const north = tileYToLat(y, z);
@@ -98,12 +175,12 @@ function buildTileMesh(z: number, x: number, y: number, texture: Texture, dropY:
   // (slippy-tile origin is top-left, but flipY=true on the texture
   // already accounts for that, so v increases northward here).
   const positions = new Float32Array(18);
-  projectCorner(north, west, positions, 0, dropY);
-  projectCorner(north, east, positions, 3, dropY);
-  projectCorner(south, west, positions, 6, dropY);
-  projectCorner(north, east, positions, 9, dropY);
-  projectCorner(south, east, positions, 12, dropY);
-  projectCorner(south, west, positions, 15, dropY);
+  projectCorner(north, west, positions, 0, dropY, perspective);
+  projectCorner(north, east, positions, 3, dropY, perspective);
+  projectCorner(south, west, positions, 6, dropY, perspective);
+  projectCorner(north, east, positions, 9, dropY, perspective);
+  projectCorner(south, east, positions, 12, dropY, perspective);
+  projectCorner(south, west, positions, 15, dropY, perspective);
 
   const uvs = new Float32Array([
     0, 1,
@@ -120,7 +197,15 @@ function buildTileMesh(z: number, x: number, y: number, texture: Texture, dropY:
 
   // DoubleSide because our triangle winding produces a -y face normal;
   // the camera looks down at +y so without DoubleSide the tile is culled.
-  const material = new MeshBasicMaterial({ map: texture, depthWrite: false, side: DoubleSide });
+  const material = new MeshBasicMaterial({
+    map: texture,
+    depthWrite: false,
+    side: DoubleSide,
+    transparent: opacity < 1,
+    opacity,
+  });
+  material.userData.clipRadius = clipRadius ?? -1;
+  installTileClipShader(material);
   const mesh = new Mesh(geom, material);
   mesh.renderOrder = -10; // draw before transparent overlays (rings, trails, altitude lines)
   mesh.userData = { kind: 'tile', z, x, y };
@@ -133,6 +218,12 @@ export interface TileLayerOptions {
   basePath?: string;
   /** Drop tiles slightly below y=0 so range rings/grids stay crisply on top. */
   dropY?: number;
+  /** Material opacity, used by Floor AR to dim the basemap. */
+  opacity?: number;
+  /** Optional local-scene radius; fragments outside it are discarded. */
+  clipRadius?: number | null;
+  /** Flat chart or a curved 3D globe-style surface. */
+  perspective?: TileLayerPerspective;
 }
 
 export function createTileLayer(options: TileLayerOptions = {}): Group {
@@ -140,9 +231,14 @@ export function createTileLayer(options: TileLayerOptions = {}): Group {
   const zoom = options.zoom ?? DEFAULT_ZOOM;
   const basePath = options.basePath ?? '';
   const dropY = options.dropY ?? -0.4;
+  const opacity = options.opacity ?? 1;
+  const clipRadius = options.clipRadius ?? null;
+  const perspective = options.perspective ?? 'flat';
 
   const group = new Group();
   group.name = `tiles-${provider}-z${zoom}`;
+  group.userData.opacity = opacity;
+  group.userData.clipRadius = clipRadius ?? -1;
 
   const cx = lonToTileX(HOME.lon, zoom);
   const cy = latToTileY(HOME.lat, zoom);
@@ -179,7 +275,22 @@ export function createTileLayer(options: TileLayerOptions = {}): Group {
           texture.wrapS = RepeatWrapping;
           texture.wrapT = RepeatWrapping;
           texture.anisotropy = 4;
-          const mesh = buildTileMesh(zoom, x, y, texture, dropY);
+          const currentOpacity =
+            typeof group.userData.opacity === 'number' ? group.userData.opacity : opacity;
+          const currentClipRadius =
+            typeof group.userData.clipRadius === 'number' && group.userData.clipRadius > 0
+              ? group.userData.clipRadius
+              : null;
+          const mesh = buildTileMesh(
+            zoom,
+            x,
+            y,
+            texture,
+            dropY,
+            currentOpacity,
+            currentClipRadius,
+            perspective,
+          );
           group.add(mesh);
           loaded++;
         },
@@ -192,7 +303,31 @@ export function createTileLayer(options: TileLayerOptions = {}): Group {
       );
     }
   }
-  group.userData = { provider, zoom, queued, get loaded() { return loaded; } };
+  group.userData = {
+    ...group.userData,
+    provider,
+    zoom,
+    queued,
+    get loaded() { return loaded; },
+  };
 
   return group;
+}
+
+export function setTileLayerOpacity(layer: Group, opacity: number): void {
+  layer.userData.opacity = Math.max(0, Math.min(1, opacity));
+  for (const child of layer.children) {
+    if (child instanceof Mesh && child.material instanceof MeshBasicMaterial) {
+      applyTileMaterialOpacity(child.material, layer.userData.opacity);
+    }
+  }
+}
+
+export function setTileLayerClipRadius(layer: Group, clipRadius: number | null): void {
+  layer.userData.clipRadius = clipRadius ?? -1;
+  for (const child of layer.children) {
+    if (child instanceof Mesh && child.material instanceof MeshBasicMaterial) {
+      applyTileMaterialClip(child.material, clipRadius);
+    }
+  }
 }

@@ -25,17 +25,24 @@ import type { HeatmapLayer as HeatmapLayerType } from './world/heatmap';
 import { addAcarsMessage, clearAcars, resolveAcarsPending, subscribeAcars } from './aircraft/acars-store';
 import { getSettings, subscribeSettings, type VrQuality } from './core/settings';
 import { getPhoneArState, subscribePhoneAr } from './core/phone-ar';
-import { subscribeXr } from './core/xr';
+import { getCurrentXrSession, subscribeXr } from './core/xr';
 import { setupXrControllers } from './world/xr-controllers';
 import { XrBillboard } from './aircraft/xr-billboard';
+import { XrAircraftLabels } from './aircraft/xr-aircraft-labels';
 import { XrWristMenu } from './world/xr-wrist-menu';
 import { setupXrLocomotion } from './world/xr-locomotion';
+import { setupXrFloorPlacement } from './world/xr-floor-placement';
 import { mountPhoneArOverlay } from './ui/phone-ar-overlay';
+import { mountXrArControls } from './ui/xr-ar-controls';
 import {
   attachRouteBatchPrefetcher,
   configureRoutesApi,
   clearRouteCache,
 } from './feed/routes';
+import {
+  configureAircraftEnrichmentApi,
+  clearAircraftEnrichmentCache,
+} from './feed/aircraft-enrichment';
 import {
   getActiveFeed,
   getFeeds,
@@ -50,8 +57,14 @@ import { createAircraftList } from './ui/aircraft-list';
 import { createAircraftDetail } from './ui/aircraft-detail';
 import { attachPanelToggle } from './ui/panel-toggle';
 import { mountFeedSelector } from './ui/feed-selector';
+import { mountAnalyticsDashboard } from './ui/analytics-dashboard';
 import { mountSettingsPanel } from './ui/settings-panel';
 import { mountAltitudeLegend } from './ui/altitude-legend';
+import {
+  mountMissionControl,
+  type CameraPreset,
+  type MissionControlHandle,
+} from './ui/mission-control';
 // ACARS browser modal is loaded dynamically on first open click — most
 // pageviews never open it, so the modal UI shouldn't bloat the cold-load
 // bundle. The HUD chip and aircraft-list ACARS badges live in the main
@@ -66,6 +79,7 @@ import { attachPicking } from './interaction/picking';
 import { HOME, setHome } from './core/config';
 import { readSelectedHex, readTimeState, writeSelectedHex, writeTimeState } from './core/url-state';
 import { setSearchQuery } from './core/filter';
+import { refreshWeather } from './core/weather';
 import {
   getTimeContext,
   setHistorical,
@@ -144,6 +158,7 @@ subscribeSettings((s) => setTheme(s.theme));
 // Controllers are inert until a session is presenting, so registering
 // them eagerly at boot is fine.
 const xrBillboard = new XrBillboard(world.xrRoot);
+const xrAircraftLabels = new XrAircraftLabels(world.xrRoot);
 const xrWristMenu = new XrWristMenu();
 const xrControllers = setupXrControllers({
   renderer: world.renderer,
@@ -191,20 +206,58 @@ const VR_OFFSET_Z = -1.5;       // 1.5 m in front
 // restoring it on exit is all that's needed.
 const VR_NEAR = 0.05;           // 5 cm — close-up geometry and the wrist menu stay visible
 const DESKTOP_NEAR = 1;         // matches the PerspectiveCamera constructed in scene.ts
+const xrFloorPlacement = setupXrFloorPlacement({
+  scene: world.scene,
+  camera: world.camera,
+  xrRoot: world.xrRoot,
+  getScale: () => getSettings().vrScale,
+});
+const xrArControls = mountXrArControls({
+  onRotate: (deltaRad) => {
+    if (!xrFloorPlacement.placed) return;
+    world.xrRoot.rotation.y += deltaRad;
+  },
+  onRecenter: () => {
+    xrFloorPlacement.resetPlacement();
+  },
+});
+let presentingMode: 'vr' | 'ar' | null = null;
+
+function arMapOpacity(): number {
+  return Math.max(0, Math.min(1, getSettings().arMapOpacity / 100));
+}
+
 subscribeXr((s) => {
   document.body.classList.toggle('xr-on', s.presenting);
+  document.body.classList.toggle('xr-ar-on', s.presenting && s.presentingMode === 'ar');
+  presentingMode = s.presenting ? s.presentingMode : null;
   if (s.presenting) {
     labelRenderer.domElement.style.display = 'none';
     world.camera.near = VR_NEAR;
     world.camera.updateProjectionMatrix();
     world.xrRoot.scale.setScalar(getSettings().vrScale);
-    world.xrRoot.position.set(0, VR_OFFSET_Y, VR_OFFSET_Z);
-    world.xrRoot.rotation.set(0, 0, 0);
-    // AR (passthrough) hides the basemap + sky + fog so the room
-    // shows through. VR keeps the opaque sky as today. Passthrough
-    // is also off for the desktop view that follows session end.
-    world.setPassthrough(s.presentingMode === 'ar');
+    if (s.presentingMode === 'ar') {
+      world.xrRoot.position.set(0, 0, 0);
+      world.xrRoot.rotation.set(0, 0, 0);
+      world.xrRoot.visible = false;
+      world.setPassthrough(true, { hideMap: false });
+      world.setArPresentation(true, { mapOpacity: arMapOpacity() });
+      xrArControls.setActive(true);
+      xrArControls.setPlaced(false);
+      const session = getCurrentXrSession();
+      if (session) void xrFloorPlacement.start(session);
+    } else {
+      world.xrRoot.position.set(0, VR_OFFSET_Y, VR_OFFSET_Z);
+      world.xrRoot.rotation.set(0, 0, 0);
+      world.xrRoot.visible = true;
+      world.setArPresentation(false);
+      xrArControls.setActive(false);
+      // VR keeps the opaque sky as today. Passthrough is also off for
+      // the desktop view that follows session end.
+      world.setPassthrough(false);
+    }
   } else {
+    xrFloorPlacement.stop();
     if (
       !getSettings().stereo &&
       !getPhoneArState().active &&
@@ -217,7 +270,11 @@ subscribeXr((s) => {
     world.xrRoot.scale.setScalar(1);
     world.xrRoot.position.set(0, 0, 0);
     world.xrRoot.rotation.set(0, 0, 0);
+    world.xrRoot.visible = true;
     world.setPassthrough(false);
+    world.setArPresentation(false);
+    xrArControls.setActive(false);
+    xrArControls.setPlaced(false);
     // The wrist menu lives under the left controller; the controller
     // Group itself is recycled when the next session starts, but the
     // menu Mesh holds a stale parent ref. Detach explicitly so the
@@ -233,6 +290,9 @@ subscribeXr((s) => {
 subscribeSettings((s) => {
   if (world.renderer.xr.isPresenting) {
     world.xrRoot.scale.setScalar(s.vrScale);
+  }
+  if (presentingMode === 'ar') {
+    world.setArPresentation(true, { mapOpacity: Math.max(0, Math.min(1, s.arMapOpacity / 100)) });
   }
   applyVrQuality(s.vrQuality);
 });
@@ -277,6 +337,8 @@ const initialSelectedHex = readSelectedHex();
 
 const store = new AircraftStore();
 const reconciler = new AircraftReconciler(store, world.aircraftRoot, world.camera);
+const analyticsDashboard = mountAnalyticsDashboard(store);
+void refreshWeather(HOME.lat, HOME.lon);
 
 // ACARS messages from acarshub frequently arrive without an ICAO hex —
 // just flight/reg. Each store snapshot, walk pending unresolved messages
@@ -392,6 +454,7 @@ function autoCollapseListOnMobile(hex: string | null): void {
 // look the aircraft up without piggybacking on aircraftDetail's internal
 // state. Kept in sync inside applySelection().
 let xrSelectedHex: string | null = null;
+let missionControl: MissionControlHandle | null = null;
 
 function applySelection(hex: string | null): void {
   xrSelectedHex = hex;
@@ -401,6 +464,7 @@ function applySelection(hex: string | null): void {
   returningHome = hex === null;
   writeSelectedHex(hex);
   autoCollapseListOnMobile(hex);
+  missionControl?.setSelection(hex);
   if (hex) extendTrailForSelection(hex);
 }
 
@@ -501,6 +565,63 @@ function panView(dx: number, dz: number): void {
 }
 
 document.getElementById('recenter-btn')!.addEventListener('click', recenterView);
+
+function applyCameraPreset(preset: CameraPreset): boolean {
+  if (preset === 'cinematic') {
+    controls.autoRotate = !controls.autoRotate;
+    controls.autoRotateSpeed = 0.42;
+    return controls.autoRotate;
+  }
+
+  controls.autoRotate = false;
+  if (preset === 'selected') {
+    if (!xrSelectedHex) return false;
+    const position = reconciler.positionOf(xrSelectedHex);
+    if (!position) return false;
+    controls.target.copy(position);
+    world.camera.position.set(position.x + 54, position.y + 34, position.z + 72);
+  } else {
+    aircraftList.setSelected(null);
+    applySelection(null);
+    controls.target.set(0, 0, 0);
+    if (preset === 'top') world.camera.position.set(0, 430, 0.1);
+    else if (preset === 'horizon') world.camera.position.set(-210, 62, 275);
+    else world.camera.position.set(0, 220, 280);
+  }
+  world.camera.lookAt(controls.target);
+  controls.update();
+  return false;
+}
+
+missionControl = mountMissionControl({
+  store,
+  getSelected: () => xrSelectedHex,
+  onSelect: (hex) => {
+    aircraftList.setSelected(hex);
+    applySelection(hex);
+  },
+  onCameraPreset: applyCameraPreset,
+  onRecenter: recenterView,
+  onOpenAnalytics: () => {
+    analyticsDashboard.toggle();
+    missionControl?.setAnalyticsActive(analyticsDashboard.isOpen());
+  },
+});
+
+// Dashboard close controls and Escape live inside analytics-dashboard.ts.
+// Mirror its hidden state back to the rail so aria-pressed stays accurate
+// regardless of which surface opened or closed the workspace.
+const analyticsHost = document.getElementById('analytics-dashboard');
+if (analyticsHost) {
+  const syncAnalyticsRail = (): void => {
+    missionControl?.setAnalyticsActive(analyticsDashboard.isOpen());
+  };
+  new MutationObserver(syncAnalyticsRail).observe(analyticsHost, {
+    attributes: true,
+    attributeFilter: ['hidden'],
+  });
+  syncAnalyticsRail();
+}
 
 // Share button — copies the current URL (feed param + selected-hex hash)
 // to the clipboard. Pairs with the click-to-copy callsign in the detail
@@ -622,6 +743,7 @@ function applySubtitle(): void {
 
 function startSession(feed: Feed): FeedSession {
   configureRoutesApi(feed.apiBase);
+  configureAircraftEnrichmentApi(feed.apiBase);
   // Per-feed trail policy: local gets unlimited, others stay at the safe
   // 600 (see feeds.ts). Set this before LiveFeed starts pushing snapshots
   // so the very first appendTrail uses the right cap.
@@ -1003,6 +1125,7 @@ onFeedSwitch((next) => {
   // 3. Wipe shared caches that key off feed identity.
   store.clear();
   clearRouteCache();
+  clearAircraftEnrichmentCache();
   clearAcars();
   updateAcarsHud(null);
 
@@ -1012,6 +1135,7 @@ onFeedSwitch((next) => {
   //    Camera goes back to the default orbit so the first frame of the
   //    new feed shows its tower from a predictable angle.
   setHome(next.home);
+  void refreshWeather(next.home.lat, next.home.lon);
   world.recenter();
   world.camera.position.set(0, 220, 280);
   controls.target.set(0, 0, 0);
@@ -1038,7 +1162,7 @@ let lastFrame = performance.now();
 let frames = 0;
 let fpsAccumMs = 0;
 
-function tick(t: number): void {
+function tick(t: number, frame?: XRFrame): void {
   const dt = t - lastFrame;
   lastFrame = t;
   frames++;
@@ -1051,6 +1175,12 @@ function tick(t: number): void {
   if (ctx.mode === 'historical' && ctx.playing) {
     tickPlayback(dt);
   }
+  // Atmosphere lighting works in Unix epoch milliseconds, whereas the
+  // animation-loop timestamp is only time since page navigation. Reuse the
+  // replay cursor in historical mode so sun, fog and sky match the recording.
+  const atmosphereTimeMs = ctx.mode === 'historical'
+    ? (getTimeContext().cursorMs ?? Date.now())
+    : Date.now();
   if (fpsAccumMs >= 500) {
     const fps = (frames * 1000) / fpsAccumMs;
     frameRate.textContent = `${fps.toFixed(0)} fps`;
@@ -1074,12 +1204,25 @@ function tick(t: number): void {
   reconciler.syncFrame();
   reconciler.updateLabelLOD();
   phoneArOverlay.update(t);
-  aircraftCount.textContent = `aircraft: ${reconciler.count}`;
+  aircraftCount.textContent = String(reconciler.count);
 
-  // Update the XR billboard only while an immersive session is active.
-  // Outside of XR the CSS2D label + #panel-detail already cover the same
-  // information, and creating Canvas updates per frame would be wasted
-  // work. Skip when nothing is selected too.
+  // Update XR-native labels only while an immersive session is active.
+  // Outside of XR the CSS2D label + #panel-detail already cover this
+  // information, and Canvas-backed Sprite labels would be wasted work.
+  if (world.renderer.xr.isPresenting && getSettings().aircraftLabels) {
+    xrAircraftLabels.update(
+      store.snapshot.values(),
+      (hex) => reconciler.positionOf(hex),
+      world.camera,
+      xrSelectedHex,
+    );
+  } else {
+    xrAircraftLabels.hideAll();
+  }
+
+  // Keep a larger detail billboard over the selected aircraft. Skip when
+  // nothing is selected; compact per-aircraft XR labels above cover the
+  // rest of the visible traffic.
   if (world.renderer.xr.isPresenting && xrSelectedHex) {
     const a = store.snapshot.get(xrSelectedHex);
     const pos = reconciler.positionOf(xrSelectedHex);
@@ -1092,6 +1235,10 @@ function tick(t: number): void {
   // forward axis against the menu and update its highlighted row. Cheap
   // (one intersectObject call against a single Plane).
   if (world.renderer.xr.isPresenting) {
+    xrFloorPlacement.tick(frame);
+    if (presentingMode === 'ar') {
+      xrArControls.setPlaced(xrFloorPlacement.placed);
+    }
     const right = xrControllers.getControllerByHandedness('right');
     xrWristMenu.updateHover(right);
     // Thumbstick + button input (scale / snap-turn / recenter).
@@ -1102,8 +1249,10 @@ function tick(t: number): void {
     // WebXR session active — the runtime owns camera transforms (from the
     // headset IMU), so OrbitControls + stereo are bypassed. CSS2D labels
     // can't paint over the XR-managed WebGL canvas so we skip the label
-    // renderer too; world-space sprite labels (xrBillboard above) carry
-    // the per-aircraft text.
+    // renderer too; world-space sprite labels carry the per-aircraft text.
+    if (presentingMode !== 'ar') {
+      world.updateAtmosphere(atmosphereTimeMs);
+    }
     world.renderer.render(world.scene, world.camera);
   } else if (getSettings().stereo && !phoneArOn) {
     // Put the zero-parallax plane on the orbit target and scale eye
@@ -1112,8 +1261,12 @@ function tick(t: number): void {
     const dist = world.camera.position.distanceTo(controls.target);
     world.camera.focus = dist;
     stereoEffect.setEyeSeparation(dist * getSettings().stereoStrength * 0.0005);
+    world.updateAtmosphere(atmosphereTimeMs);
     stereoEffect.render(world.scene, world.camera);
   } else {
+    if (!phoneArOn) {
+      world.updateAtmosphere(atmosphereTimeMs);
+    }
     world.renderer.render(world.scene, world.camera);
     if (!phoneArOn) labelRenderer.render(world.scene, world.camera);
   }

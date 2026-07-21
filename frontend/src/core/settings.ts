@@ -14,6 +14,7 @@ import type { ThemeSelection } from './theme';
 export type DistanceUnit = 'nm' | 'km';
 export type SpeedUnit = 'kt' | 'mph' | 'kmh';
 export type AltitudeUnit = 'ft' | 'm';
+export type MapPerspective = 'flat' | 'globe';
 /**
  * Immersive-VR render quality. Maps to a WebXR framebuffer scale factor in
  * main.ts: higher supersamples the headset's eye buffers so distant aircraft
@@ -42,6 +43,10 @@ export interface Settings {
   altitudeLines: boolean;
   /** Concentric range rings every 50 NM out to RANGE_NM. */
   rangeRings: boolean;
+  /** 3D altitude hoops, translucent flight-level bands, and cardinal gates. */
+  airspaceVolume: boolean;
+  /** Animated scope sweep and range pulses (a visual aid, not sensor returns). */
+  radarSweep: boolean;
   /** CSS labels above aircraft cones (callsign / reg / hex). */
   aircraftLabels: boolean;
   /**
@@ -75,6 +80,20 @@ export interface Settings {
    */
   vrScale: number;
   /**
+   * Floor-AR basemap opacity as a percentage. AR dims the map so aircraft,
+   * labels, and leader lines stay legible against a real floor.
+   */
+  arMapOpacity: number;
+  /** Flat chart or a Google Earth-style curved terrain plane. */
+  mapPerspective: MapPerspective;
+  /** Animate sun position, sky tint, and light temperature across the day. */
+  dayNightCycle: boolean;
+  /**
+   * Render a 3D weather interpretation from an Open-Meteo model grid, with a
+   * receiver-point observation fallback. This is explicitly not radar data.
+   */
+  weatherVolume: boolean;
+  /**
    * Immersive-VR render quality (framebuffer supersampling). Applied via
    * renderer.xr.setFramebufferScaleFactor; takes effect on the next VR
    * entry, not mid-session. See VrQuality.
@@ -97,12 +116,18 @@ const DEFAULTS: Settings = {
   groundSprites: true,
   altitudeLines: true,
   rangeRings: true,
+  airspaceVolume: true,
+  radarSweep: true,
   aircraftLabels: true,
   labelDensity: 0,
   acarsMessages: true,
   stereo: false,
   stereoStrength: 50,
   vrScale: 0.01,
+  arMapOpacity: 58,
+  mapPerspective: 'globe',
+  dayNightCycle: true,
+  weatherVolume: true,
   vrQuality: 'balanced',
   basemap: 'dark',
   distanceUnit: 'nm',

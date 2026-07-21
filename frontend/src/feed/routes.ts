@@ -16,6 +16,7 @@ export interface RouteInfo {
   destination: string;
   origin_name?: string;
   destination_name?: string;
+  source?: string;
 }
 
 const cache = new Map<string, RouteInfo | null>();
@@ -46,6 +47,7 @@ interface RawRouteEntry {
   destination?: string | null;
   origin_name?: string | null;
   destination_name?: string | null;
+  source?: string | null;
 }
 
 interface BatchResponse {
@@ -57,6 +59,7 @@ function normalize(entry: RawRouteEntry | undefined): RouteInfo | null {
   const out: RouteInfo = { origin: entry.origin, destination: entry.destination };
   if (entry.origin_name) out.origin_name = entry.origin_name;
   if (entry.destination_name) out.destination_name = entry.destination_name;
+  if (entry.source) out.source = entry.source;
   return out;
 }
 

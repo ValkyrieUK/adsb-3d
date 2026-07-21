@@ -44,6 +44,26 @@ message lands for an aircraft on scope.
 **Multi-feed** — point at several receivers and the status bar grows a
 feed picker. Switching is in-place — no page reload.
 
+**Airspace Operations Desk** — the 3D scope remains the centre of the
+product, surrounded by a compact tool rail, live scope strip, five camera
+presets, a command palette, a persistent watchlist, event stream, and a
+two-aircraft separation/closing/closest-approach tool. The intelligence
+drawer adds altitude and bearing distributions without covering the map.
+
+**Operations analytics** (needs track-service + TimescaleDB) — a dedicated,
+closable workspace combines live traffic, altitude, speed, bearing-sector and
+vertical-flow charts with 24-hour / 7-day / 30-day historical rhythms, fleet
+mix, validated records, military share, database size, compression and
+collection health. It is opened from the Analytics tool-rail button or `A`.
+
+**3D airspace and weather** — optional FL100–FL500 hoops, altitude bands,
+cardinal gates, a receiver beacon and animated scope sweep add spatial depth.
+The weather toggle renders clouds and precipitation from a cached 3×3
+Open-Meteo forecast grid at low/mid/high pressure levels, with a receiver-point
+fallback. This is model weather, not precipitation radar; the UI labels it
+accordingly. Day/night lighting follows the real solar position and the replay
+cursor.
+
 **Themes** — five built-in palettes (Midnight Glass, Daylight, Sectional
 Chart, Phosphor CRT, High Contrast) pickable from the settings panel.
 `Auto` follows your system light/dark preference. Switching is live; the
@@ -52,13 +72,15 @@ basemaps below.
 
 **VR / AR (experimental)** — "Enter VR" opens an immersive WebXR
 session for any connected headset, with laser-pointer controllers, an
-in-VR wrist menu for settings, and thumbstick locomotion. "Headset AR"
-opens a passthrough session on devices that support `immersive-ar`.
-"Phone AR" is a separate mobile browser mode that shows the rear camera
-with aircraft tags projected from GPS + device orientation; it requires
-HTTPS and remains approximate because browser camera FOV and compass
-quality vary. See [docs/PHONE-AR.md](docs/PHONE-AR.md). Side-by-side
-stereo (Cardboard) is still there for anything without WebXR.
+in-VR wrist menu for settings, and thumbstick locomotion. "Floor AR"
+opens a Google-animals-style WebXR AR session on devices that support
+`immersive-ar` + `hit-test`: scan a real floor, then tap to place or
+reposition the 3D airspace there. "Phone AR" is a separate mobile
+browser mode that shows the rear camera with aircraft tags projected
+from GPS + device orientation; it requires HTTPS and remains
+approximate because browser camera FOV and compass quality vary. See
+[docs/PHONE-AR.md](docs/PHONE-AR.md). Side-by-side stereo (Cardboard)
+is still there for anything without WebXR.
 
 **FAA aeronautical charts** (US only) — Sectional, Helicopter, IFR Low,
 IFR High, and a sectional + roads hybrid, served through the same tile
@@ -172,7 +194,12 @@ the view (moves the center point).
 | Arrow keys | Pan the view across the map |
 | `R` | Recenter camera + clear selection |
 | `/` | Focus the list search box |
-| `Esc` | Close settings panel or ACARS browser |
+| `A` | Toggle Operations Analytics |
+| `I` | Open Airspace Intelligence |
+| `M` | Start two-aircraft separation measurement |
+| `1`–`5` | Overview / Plan / Horizon / Target / Orbit camera |
+| `Ctrl/Cmd+K` or `?` | Open the command palette |
+| `Esc` | Close the active workspace, tool, settings panel, or ACARS browser |
 
 ## Upgrading
 

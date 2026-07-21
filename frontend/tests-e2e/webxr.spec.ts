@@ -4,10 +4,10 @@
 // this test mocks navigator.xr at the page level and verifies:
 //
 //   - the page loads without console errors
-//   - the Settings panel exposes Enter VR + Headset AR action rows
+//   - the Settings panel exposes Enter VR + Floor AR action rows
 //   - clicking Enter VR drives navigator.xr.requestSession with the
 //     mode + requiredFeatures the app expects
-//   - clicking Headset AR drives the same with immersive-ar
+//   - clicking Floor AR drives the same with immersive-ar + hit-test
 //
 // We deliberately do *not* try to fake an active XR session — Three.js's
 // WebXRManager needs a real XRSession with XRWebGLLayer, reference
@@ -69,7 +69,7 @@ test.describe('WebXR integration', () => {
       }),
     );
     // Capture page errors so the test fails loudly on a stray throw
-    // from XR boot. The Enter VR / Headset AR tests intentionally drive
+    // from XR boot. The Enter VR / Floor AR tests intentionally drive
     // a rejecting requestSession mock, so they install their own
     // permissive handler and skip this one.
     page.on('pageerror', (err) => {
@@ -103,7 +103,7 @@ test.describe('WebXR integration', () => {
     expect(ourErrors, ourErrors.join('\n')).toEqual([]);
   });
 
-  test('Settings panel shows Enter VR + Headset AR buttons', async ({ page }) => {
+  test('Settings panel shows Enter VR + Floor AR buttons', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('#scene')).toBeVisible();
 
@@ -116,6 +116,7 @@ test.describe('WebXR integration', () => {
       return {
         panelMounted: Boolean(panel),
         panelHidden: Boolean(panel?.hidden),
+        arControlsMounted: Boolean(document.querySelector('.xr-ar-controls')),
         actionLabels: Array.from(document.querySelectorAll<HTMLButtonElement>('button.settings-action')).map((btn) =>
           btn.textContent?.trim() ?? '',
         ),
@@ -123,8 +124,9 @@ test.describe('WebXR integration', () => {
     });
     expect(snapshot.panelMounted).toBe(true);
     expect(snapshot.panelHidden).toBe(true);
+    expect(snapshot.arControlsMounted).toBe(true);
     expect(snapshot.actionLabels.some((label) => label.includes('Enter VR') || label.includes('VR unavailable'))).toBe(true);
-    expect(snapshot.actionLabels.some((label) => label.includes('Headset AR'))).toBe(true);
+    expect(snapshot.actionLabels.some((label) => label.includes('Floor AR'))).toBe(true);
     expect(snapshot.actionLabels.some((label) => label.includes('Phone AR'))).toBe(true);
   });
 
@@ -177,14 +179,24 @@ test.describe('WebXR integration', () => {
     await page.waitForTimeout(200);
 
     const calls = await page.evaluate(
-      () => (window as unknown as { __xrCalls: Array<{ mode: string; init: { optionalFeatures?: string[] } }> }).__xrCalls,
+      () =>
+        (window as unknown as {
+          __xrCalls: Array<{
+            mode: string;
+            init: {
+              optionalFeatures?: string[];
+              requiredFeatures?: string[];
+              domOverlay?: unknown;
+            };
+          }>;
+        }).__xrCalls,
     );
     expect(calls.length).toBeGreaterThanOrEqual(1);
     expect(calls[0].mode).toBe('immersive-vr');
     expect(calls[0].init.optionalFeatures).toContain('local-floor');
   });
 
-  test('Headset AR requests an immersive-ar session', async ({ page }) => {
+  test('Floor AR requests an immersive-ar hit-test session', async ({ page }) => {
     await page.addInitScript(() => {
       const calls: Array<{ mode: string; init: unknown }> = [];
       (window as unknown as { __xrCalls: typeof calls }).__xrCalls = calls;
@@ -206,24 +218,39 @@ test.describe('WebXR integration', () => {
     await prepareSettingsDom(page);
     await page.waitForFunction(() => {
       const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button.settings-action')).find((btn) =>
-        btn.textContent?.includes('Headset AR'),
+        btn.textContent?.includes('Floor AR'),
       );
       return Boolean(button && !button.disabled);
     });
 
     await page.evaluate(() => {
       const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button.settings-action')).find((btn) =>
-        btn.textContent?.includes('Headset AR'),
+        btn.textContent?.includes('Floor AR'),
       );
-      if (!button) throw new Error('Missing settings action: Headset AR');
+      if (!button) throw new Error('Missing settings action: Floor AR');
       button.click();
     });
     await page.waitForTimeout(200);
 
     const calls = await page.evaluate(
-      () => (window as unknown as { __xrCalls: Array<{ mode: string; init: { optionalFeatures?: string[] } }> }).__xrCalls,
+      () =>
+        (window as unknown as {
+          __xrCalls: Array<{
+            mode: string;
+            init: {
+              optionalFeatures?: string[];
+              requiredFeatures?: string[];
+              domOverlay?: unknown;
+            };
+          }>;
+        }).__xrCalls,
     );
     expect(calls.some((c) => c.mode === 'immersive-ar')).toBe(true);
+    const arCall = calls.find((c) => c.mode === 'immersive-ar');
+    expect(arCall?.init.requiredFeatures).toContain('hit-test');
+    expect(arCall?.init.optionalFeatures).toContain('local-floor');
+    expect(arCall?.init.optionalFeatures).toContain('dom-overlay');
+    expect(arCall?.init.domOverlay).toBeTruthy();
   });
 
   test('XR wiring is wired into the scene graph', async ({ page }) => {

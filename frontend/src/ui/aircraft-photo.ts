@@ -1,13 +1,13 @@
-// Lazy aircraft photo lookup via the public planespotters.net API.
-// Cached per page session; failures cache as null so we don't retry on
-// every selection. CORS is open on api.planespotters.net so we can call
-// it directly from the browser.
+// Lazy aircraft photo lookup through the same-origin nginx proxy. The
+// upstream API does not consistently emit browser CORS headers; proxying
+// the metadata makes aircraft detail photos reliable on the LAN viewer.
 
 interface PhotoInfo {
   thumbUrl: string;
   largeUrl: string;
   link: string;
   photographer: string;
+  sourceLabel?: string;
 }
 
 interface PlanespottersResponse {
@@ -31,7 +31,8 @@ function readPhoto(json: PlanespottersResponse): PhotoInfo | null {
     thumbUrl,
     largeUrl: first.thumbnail_large?.src ?? thumbUrl,
     link: first.link ?? '',
-    photographer: first.photographer ?? ''
+    photographer: first.photographer ?? '',
+    sourceLabel: 'planespotters.net'
   };
 }
 
@@ -45,7 +46,7 @@ export async function fetchPhoto(hex: string, registration: string | null): Prom
 
   const promise = (async (): Promise<PhotoInfo | null> => {
     try {
-      const byHex = await fetch(`https://api.planespotters.net/pub/photos/hex/${encodeURIComponent(key)}`);
+      const byHex = await fetch(`/photo-api/hex/${encodeURIComponent(key)}`);
       if (byHex.ok) {
         const photo = readPhoto((await byHex.json()) as PlanespottersResponse);
         if (photo) return photo;
@@ -53,7 +54,7 @@ export async function fetchPhoto(hex: string, registration: string | null): Prom
       // Fall back to registration if hex lookup didn't find anything.
       if (registration) {
         const byReg = await fetch(
-          `https://api.planespotters.net/pub/photos/reg/${encodeURIComponent(registration)}`
+          `/photo-api/reg/${encodeURIComponent(registration)}`
         );
         if (byReg.ok) {
           const photo = readPhoto((await byReg.json()) as PlanespottersResponse);

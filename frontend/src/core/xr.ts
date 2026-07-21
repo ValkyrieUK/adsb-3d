@@ -22,9 +22,9 @@ export interface XrState {
    */
   vrSupported: boolean;
   /**
-   * True if the device additionally supports immersive-ar (passthrough).
-   * Quest 3 / Vision Pro yes; Quest 2 / Index / Cardboard no. Probed in
-   * parallel with vrSupported at boot.
+   * True if the device additionally supports immersive-ar. Android Chrome
+   * with ARCore, Quest 3, and Vision Pro can report this; Quest 2 / Index /
+   * Cardboard no. Probed in parallel with vrSupported at boot.
    */
   arSupported: boolean;
   /** True between session start and session end. */
@@ -202,13 +202,17 @@ export async function enterVR(): Promise<void> {
 }
 
 /**
- * Request an immersive-ar (passthrough) session. Only meaningful on
- * Quest 3 / Vision Pro and similar — see arSupported. The world will
- * render with a transparent background so the headset's camera feed
- * shows through; main.ts wires world.setPassthrough() to this mode.
+ * Request an immersive-ar session. On phones this is the Google-animals
+ * style AR path: WebXR hit testing finds a real floor plane, then main.ts
+ * places the ADS-B scene there. On passthrough headsets the same path is
+ * used when the runtime supports hit testing.
  */
 export async function enterAR(): Promise<void> {
   return enterSession('ar');
+}
+
+export function getCurrentXrSession(): XRSession | null {
+  return currentSession;
 }
 
 async function enterSession(mode: 'vr' | 'ar'): Promise<void> {
@@ -240,11 +244,25 @@ async function enterSession(mode: 'vr' | 'ar'): Promise<void> {
   // outright (a silent dead end on headsets we can't test). As optional,
   // the session still starts and three.js falls back to a 'local' space.
   const sessionMode = mode === 'vr' ? 'immersive-vr' : 'immersive-ar';
+  const init: XRSessionInit =
+    mode === 'ar'
+      ? {
+          // This is intentionally required for AR. Without hit-test the app
+          // can only float the scene in front of the camera, which is not the
+          // floor-placement behavior users expect from phone AR.
+          requiredFeatures: ['hit-test'],
+          // dom-overlay lets Android Chrome keep the compact AR controls
+          // visible over the camera feed. It is optional so runtimes without
+          // the feature still enter AR and use tap-to-place.
+          optionalFeatures: ['local-floor', 'dom-overlay'],
+          domOverlay: { root: document.body },
+        }
+      : {
+          optionalFeatures: ['local-floor'],
+        };
   try {
-    xrLog(`requestSession(${sessionMode}) with optionalFeatures: ['local-floor']`);
-    const session = await xr.requestSession(sessionMode, {
-      optionalFeatures: ['local-floor'],
-    });
+    xrLog(`requestSession(${sessionMode})`, init);
+    const session = await xr.requestSession(sessionMode, init);
     xrLog('requestSession resolved — session granted', {
       // Logs which features the runtime actually granted, so a missing
       // local-floor (the reason aircraft could float at the wrong height)

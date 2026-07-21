@@ -1,8 +1,11 @@
 import {
   AmbientLight,
+  BufferAttribute,
+  BufferGeometry,
   CircleGeometry,
   Color,
   DirectionalLight,
+  DoubleSide,
   FogExp2,
   Group,
   Mesh,
@@ -18,7 +21,9 @@ import { RANGE_NM } from '../core/config';
 import { getSettings, subscribeSettings } from '../core/settings';
 import { getTheme, subscribeTheme } from '../core/theme';
 import { setRenderer as registerXrRenderer } from '../core/xr';
-import { createTileLayer } from './tiles';
+import { createAirspaceVolume, type AirspaceVolumeController } from './airspace-volume';
+import { createAtmosphere, type AtmosphereController } from './atmosphere';
+import { createTileLayer, setTileLayerClipRadius, setTileLayerOpacity } from './tiles';
 
 export interface World {
   scene: Scene;
@@ -43,12 +48,24 @@ export interface World {
   recenter(): void;
   /**
    * Toggle "passthrough" mode (Phase 5). In an immersive-ar session the
-   * basemap + sky + fog all need to disappear so the real world shows
-   * through the headset's camera feed — aircraft float in the living
-   * room. This is a runtime mode flip, not a destructive change:
-   * setPassthrough(false) restores everything for VR / desktop.
+   * sky + fog disappear so the real world shows through the headset's
+   * camera feed. Phone AR also hides the basemap, but floor-anchored
+   * WebXR AR can keep it visible so the radar scene still has geographic
+   * context on the floor. This is a runtime mode flip, not a destructive
+   * change: setPassthrough(false) restores everything for VR / desktop.
    */
-  setPassthrough(on: boolean): void;
+  setPassthrough(on: boolean, options?: { hideMap?: boolean }): void;
+  /**
+   * AR-only presentation polish: dim/clip the map and show the floor
+   * platter. Turning it off restores the normal desktop/VR basemap.
+   */
+  setArPresentation(on: boolean, options?: { mapOpacity?: number }): void;
+  /**
+   * Advance atmospheric effects and the lightweight airspace animations once
+   * per frame. Kept under the established method name so existing desktop,
+   * VR, and AR render loops all receive the enhancement without branching.
+   */
+  updateAtmosphere(nowMs: number): void;
 }
 
 export function createWorld(canvas: HTMLCanvasElement): World {
@@ -73,7 +90,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   scene.background = new Color(initialTheme.skyBg);
   scene.fog = new FogExp2(initialTheme.skyBg, 0.0015);
 
-  scene.add(new AmbientLight(0x6680aa, 0.5));
+  const ambient = new AmbientLight(0x6680aa, 0.5);
+  scene.add(ambient);
   const key = new DirectionalLight(0x9fd2ff, 1.1);
   key.position.set(120, 220, 80);
   scene.add(key);
@@ -86,12 +104,87 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   xrRoot.name = 'xr-root';
   scene.add(xrRoot);
 
+  const atmosphere: AtmosphereController = createAtmosphere(scene, xrRoot, ambient, key);
+  const airspaceVolume: AirspaceVolumeController = createAirspaceVolume(xrRoot);
+
   // Slippy-map basemap underneath everything. The tile layer attaches its
   // meshes at y = -0.4 with renderOrder = -10 so the range rings and
   // trails draw cleanly on top. Stored so recenter() can swap it on
   // feed switch or when the user picks a different basemap provider.
-  let tileLayer: Group = createTileLayer({ provider: getSettings().basemap });
+  let currentTileOpacity = 1;
+  let currentTileClipRadius: number | null = null;
+  let tileLayer: Group = createTileLayer({
+    provider: getSettings().basemap,
+    perspective: getSettings().mapPerspective,
+    opacity: currentTileOpacity,
+    clipRadius: currentTileClipRadius,
+  });
   xrRoot.add(tileLayer);
+
+  const arPlatterGroup = new Group();
+  arPlatterGroup.name = 'ar-map-platter';
+  arPlatterGroup.visible = false;
+  xrRoot.add(arPlatterGroup);
+
+  const platterMaterial = new MeshBasicMaterial({
+    color: new Color(getTheme().tokens.panelBase),
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+    side: DoubleSide,
+  });
+  const platter = new Mesh(new CircleGeometry(RANGE_NM + 4, 160), platterMaterial);
+  platter.rotation.x = -Math.PI / 2;
+  platter.position.y = -0.5;
+  platter.renderOrder = -12;
+  arPlatterGroup.add(platter);
+
+  const platterRimMaterial = new MeshBasicMaterial({
+    color: new Color(initialTheme.rangeRingMajor),
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    side: DoubleSide,
+  });
+  const platterRim = new Mesh(
+    new RingGeometry(RANGE_NM - 1.0, RANGE_NM + 1.8, 160),
+    platterRimMaterial,
+  );
+  platterRim.rotation.x = -Math.PI / 2;
+  platterRim.position.y = 0.08;
+  platterRim.renderOrder = 4;
+  arPlatterGroup.add(platterRim);
+
+  const northArrowMaterial = new MeshBasicMaterial({
+    color: new Color(initialTheme.rangeRingMajor),
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+    side: DoubleSide,
+  });
+  const northArrowGeometry = new BufferGeometry();
+  northArrowGeometry.setAttribute(
+    'position',
+    new BufferAttribute(
+      new Float32Array([
+        0, 0, -5.5,
+        -3.0, 0, 3.2,
+        3.0, 0, 3.2,
+      ]),
+      3,
+    ),
+  );
+  const northArrow = new Mesh(northArrowGeometry, northArrowMaterial);
+  northArrow.position.set(0, 0.14, -RANGE_NM - 10);
+  northArrow.renderOrder = 5;
+  arPlatterGroup.add(northArrow);
+
+  let passthroughOn = false;
+  let passthroughHideMap = true;
+
+  function applyTileVisibility(): void {
+    tileLayer.visible = !passthroughOn || !passthroughHideMap;
+  }
 
   function disposeTileLayer(layer: Group): void {
     for (const child of layer.children) {
@@ -108,8 +201,14 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   function recenter(): void {
     xrRoot.remove(tileLayer);
     disposeTileLayer(tileLayer);
-    tileLayer = createTileLayer({ provider: getSettings().basemap });
+    tileLayer = createTileLayer({
+      provider: getSettings().basemap,
+      perspective: getSettings().mapPerspective,
+      opacity: currentTileOpacity,
+      clipRadius: currentTileClipRadius,
+    });
     xrRoot.add(tileLayer);
+    applyTileVisibility();
   }
 
   // Range rings every 50 NM as a quick distance reference on top of the basemap.
@@ -212,6 +311,9 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     for (const m of ringMaterials.major) m.color.set(t.rangeRingMajor);
     for (const m of ringMaterials.minor) m.color.set(t.rangeRingMinor);
     if (homeMaterial) homeMaterial.color.set(t.homeMarker);
+    platterMaterial.color.set(tokens.panelBase);
+    platterRimMaterial.color.set(t.rangeRingMajor);
+    northArrowMaterial.color.set(t.rangeRingMajor);
   });
 
   // Apply settings changes live. Visibility-only flags toggle directly;
@@ -219,10 +321,12 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   // mesh sources are baked at construction time).
   // Unsubscribe handle intentionally discarded — page-lifetime singleton.
   let lastBasemap = getSettings().basemap;
+  let lastPerspective = getSettings().mapPerspective;
   subscribeSettings((s) => {
     ringsGroup.visible = s.rangeRings;
-    if (s.basemap !== lastBasemap) {
+    if (s.basemap !== lastBasemap || s.mapPerspective !== lastPerspective) {
       lastBasemap = s.basemap;
+      lastPerspective = s.mapPerspective;
       recenter();
     }
   });
@@ -242,7 +346,9 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   // theme change. We hold the references not the values, so re-reading
   // .color when restoring picks up any theme switch that happened
   // mid-session.
-  function setPassthrough(on: boolean): void {
+  function setPassthrough(on: boolean, options: { hideMap?: boolean } = {}): void {
+    passthroughOn = on;
+    passthroughHideMap = options.hideMap ?? true;
     if (on) {
       // Cache live refs (they may have been swapped by the theme
       // subscriber). Setting scene.background = null + clearAlpha 0 on
@@ -252,14 +358,39 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       scene.background = null;
       scene.fog = null;
       renderer.setClearAlpha(0);
-      tileLayer.visible = false;
+      applyTileVisibility();
     } else {
       scene.background = savedBackground;
       scene.fog = savedFog;
       renderer.setClearAlpha(1);
-      tileLayer.visible = true;
+      applyTileVisibility();
     }
   }
 
-  return { scene, camera, renderer, xrRoot, aircraftRoot, recenter, setPassthrough };
+  function setArPresentation(on: boolean, options: { mapOpacity?: number } = {}): void {
+    arPlatterGroup.visible = on;
+    currentTileOpacity = on ? clamp01(options.mapOpacity ?? currentTileOpacity) : 1;
+    currentTileClipRadius = on ? RANGE_NM + 3 : null;
+    setTileLayerOpacity(tileLayer, currentTileOpacity);
+    setTileLayerClipRadius(tileLayer, currentTileClipRadius);
+  }
+
+  return {
+    scene,
+    camera,
+    renderer,
+    xrRoot,
+    aircraftRoot,
+    recenter,
+    setPassthrough,
+    setArPresentation,
+    updateAtmosphere: (nowMs: number) => {
+      atmosphere.update(nowMs);
+      airspaceVolume.update(nowMs);
+    },
+  };
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
 }

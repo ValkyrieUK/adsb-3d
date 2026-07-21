@@ -120,6 +120,18 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
         description: 'Concentric distance rings every 50 NM.',
       },
       {
+        kind: 'toggle',
+        key: 'airspaceVolume',
+        label: '3D airspace volume',
+        description: 'Flight-level hoops, altitude bands, and vertical cardinal gates.',
+      },
+      {
+        kind: 'toggle',
+        key: 'radarSweep',
+        label: 'Scope sweep',
+        description: 'Animated display sweep and range pulses; an orientation aid, not a sensor return.',
+      },
+      {
         kind: 'choice',
         key: 'basemap',
         label: 'Basemap',
@@ -139,6 +151,33 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
           { value: 'ifr_low', label: 'FAA IFR Low (US)' },
           { value: 'ifr_high', label: 'FAA IFR High (US)' },
         ],
+      },
+      {
+        kind: 'choice',
+        key: 'mapPerspective',
+        label: 'Map depth',
+        description: 'Flat chart or a curved Google Earth-style globe projection.',
+        options: [
+          { value: 'flat', label: 'Flat chart' },
+          { value: 'globe', label: '3D globe' },
+        ],
+      },
+    ],
+  },
+  {
+    heading: 'Atmosphere',
+    rows: [
+      {
+        kind: 'toggle',
+        key: 'dayNightCycle',
+        label: 'Day / night cycle',
+        description: 'Shift the sky, sun, and lighting with the real solar position.',
+      },
+      {
+        kind: 'toggle',
+        key: 'weatherVolume',
+        label: 'Model weather volume',
+        description: '3D clouds and precipitation from a small Open-Meteo forecast grid; falls back to the local point observation. Not radar.',
       },
     ],
   },
@@ -202,8 +241,8 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
       {
         kind: 'button',
         id: 'enter-ar',
-        label: 'Headset AR',
-        description: 'Passthrough mode — aircraft floating in your room. Quest 3, Vision Pro.',
+        label: 'Floor AR',
+        description: 'Place the 3D scene on a real floor with WebXR AR.',
         onClick: async () => {
           const s = getXrState();
           if (s.presenting) await exitVR();
@@ -214,31 +253,31 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
             const s = getXrState();
             const phone = getPhoneArState();
             if (s.presenting && s.presentingMode === 'ar') {
-              update({ label: 'Exit AR', description: 'End the active passthrough session.', disabled: false });
+              update({ label: 'Exit AR', description: 'End the active floor AR session.', disabled: false });
             } else if (phone.active || phone.starting) {
               update({
-                label: 'Headset AR',
+                label: 'Floor AR',
                 description: 'Exit Phone AR first.',
                 disabled: true,
               });
             } else if (s.presenting) {
               update({
-                label: 'Headset AR',
+                label: 'Floor AR',
                 description: 'Exit the VR session first.',
                 disabled: true,
               });
             } else if (s.arSupported) {
               update({
-                label: 'Headset AR',
+                label: 'Floor AR',
                 description:
                   s.lastError ??
-                  'Passthrough mode — aircraft floating in your room. Quest 3, Vision Pro.',
+                  'Place the 3D scene on a real floor with WebXR AR.',
                 disabled: false,
               });
             } else {
               update({
-                label: 'Headset AR unavailable',
-                description: 'This device does not support immersive-ar passthrough.',
+                label: 'Floor AR unavailable',
+                description: 'This device does not support WebXR immersive AR.',
                 disabled: true,
               });
             }
@@ -302,6 +341,16 @@ const SETTINGS_SCHEMA: SettingsSection[] = [
             unsubXr();
           };
         },
+      },
+      {
+        kind: 'range',
+        key: 'arMapOpacity',
+        label: 'AR map opacity',
+        description: 'Basemap strength while Floor AR is active.',
+        min: 0,
+        max: 100,
+        step: 1,
+        format: (v) => `${v}%`,
       },
       {
         kind: 'choice',

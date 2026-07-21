@@ -1,6 +1,10 @@
 import {
+  BufferAttribute,
+  BufferGeometry,
   CanvasTexture,
   LinearFilter,
+  Line,
+  LineBasicMaterial,
   Object3D,
   Sprite,
   SpriteMaterial,
@@ -8,6 +12,7 @@ import {
 } from 'three';
 import type { Aircraft } from '../core/types';
 import { toScene } from '../core/coords';
+import { altitudeColorStyleCached } from '../core/altitude-color';
 import { getTheme, subscribeTheme, type ThemeTokens } from '../core/theme';
 
 // Phase 2 world-space replacement for the DOM detail panel — a Sprite
@@ -43,8 +48,12 @@ export class XrBillboard {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: CanvasTexture;
   private readonly material: SpriteMaterial;
+  private readonly leader: Line;
+  private readonly leaderMaterial: LineBasicMaterial;
+  private readonly leaderPositions: BufferAttribute;
   private readonly unsubscribeTheme: () => void;
   private current: Aircraft | null = null;
+  private lastKey = '';
 
   constructor(parent: Object3D) {
     this.canvas = document.createElement('canvas');
@@ -74,6 +83,23 @@ export class XrBillboard {
     this.sprite.name = 'xr-billboard';
     parent.add(this.sprite);
 
+    const leaderGeometry = new BufferGeometry();
+    this.leaderPositions = new BufferAttribute(new Float32Array(6), 3);
+    leaderGeometry.setAttribute('position', this.leaderPositions);
+    this.leaderMaterial = new LineBasicMaterial({
+      color: 0x4cc8ff,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      depthTest: true,
+    });
+    this.leader = new Line(leaderGeometry, this.leaderMaterial);
+    this.leader.name = 'xr-selected-aircraft-leader';
+    this.leader.frustumCulled = false;
+    this.leader.renderOrder = 6;
+    this.leader.visible = false;
+    parent.add(this.leader);
+
     this.unsubscribeTheme = subscribeTheme((tokens) => {
       if (this.current) this.draw(this.current, tokens);
     });
@@ -87,32 +113,45 @@ export class XrBillboard {
   update(aircraft: Aircraft | null, scenePos: Vector3 | null): void {
     if (!aircraft || !scenePos) {
       this.sprite.visible = false;
+      this.leader.visible = false;
       this.current = null;
+      this.lastKey = '';
       return;
     }
     // Only repaint the canvas when the user-visible fields actually
     // change (avoids a per-frame allocation churn while the aircraft is
     // just moving across the sky).
-    const needsRedraw =
-      !this.current ||
-      this.current.hex !== aircraft.hex ||
-      this.current.callsign !== aircraft.callsign ||
-      this.current.altFt !== aircraft.altFt ||
-      this.current.groundSpeedKt !== aircraft.groundSpeedKt ||
-      this.current.trackDeg !== aircraft.trackDeg;
-    if (needsRedraw) {
+    const nextKey = billboardKey(aircraft);
+    if (nextKey !== this.lastKey) {
       this.draw(aircraft, getTheme().tokens);
       this.current = aircraft;
+      this.lastKey = nextKey;
     }
 
     this.sprite.position.copy(scenePos);
     this.sprite.position.y += BILLBOARD_HEIGHT_OFFSET_NM;
     this.sprite.visible = true;
+
+    const positions = this.leaderPositions.array as Float32Array;
+    positions[0] = scenePos.x;
+    positions[1] = scenePos.y + 0.35;
+    positions[2] = scenePos.z;
+    positions[3] = this.sprite.position.x;
+    positions[4] = this.sprite.position.y;
+    positions[5] = this.sprite.position.z;
+    this.leaderPositions.needsUpdate = true;
+    this.leaderMaterial.color.set(altitudeColorStyleCached(
+      aircraft.altFt,
+      aircraft.military,
+      aircraft.onGround,
+    ));
+    this.leader.visible = true;
   }
 
   /** Hide the billboard without changing the cached aircraft. */
   hide(): void {
     this.sprite.visible = false;
+    this.leader.visible = false;
   }
 
   private draw(a: Aircraft, theme: ThemeTokens): void {
@@ -120,46 +159,62 @@ export class XrBillboard {
     const t = theme;
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-    // Background — themed panel with a thin accent border.
+    const accent = a.emergency
+      ? t.emergency
+      : altitudeColorStyleCached(a.altFt, a.military, a.onGround);
+
+    // Background — themed panel with a thin altitude/emergency border.
     ctx.fillStyle = withAlpha(t.panelBase, 0.92);
     roundRect(ctx, 8, 8, CANVAS_W - 16, CANVAS_H - 16, 16);
     ctx.fill();
-    ctx.strokeStyle = withAlpha(t.accent, 0.6);
+    ctx.strokeStyle = withAlpha(accent, 0.72);
     ctx.lineWidth = 3;
     roundRect(ctx, 8, 8, CANVAS_W - 16, CANVAS_H - 16, 16);
     ctx.stroke();
 
     // Callsign (or hex fallback) — large.
-    ctx.fillStyle = t.accent;
-    ctx.font = 'bold 64px ui-monospace, "JetBrains Mono", Menlo, monospace';
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 58px ui-monospace, "JetBrains Mono", Menlo, monospace';
     ctx.textBaseline = 'top';
     const headline = a.callsign?.trim() || a.registration || a.hex.toUpperCase();
-    ctx.fillText(headline, 32, 24);
+    fitText(ctx, headline, 32, 22, CANVAS_W - 64);
 
     // Sub-line under headline: type code / registration / military badge.
     const subParts: string[] = [];
     if (a.callsign && a.registration) subParts.push(a.registration);
     if (a.typeCode) subParts.push(a.typeCode);
     if (a.military) subParts.push('MIL');
+    if (a.operator) subParts.push(a.operator);
     if (subParts.length) {
       ctx.fillStyle = t.fgSoft;
-      ctx.font = '24px ui-monospace, "JetBrains Mono", Menlo, monospace';
-      ctx.fillText(subParts.join(' · '), 32, 96);
+      ctx.font = '22px ui-monospace, "JetBrains Mono", Menlo, monospace';
+      fitText(ctx, subParts.join(' · '), 32, 90, CANVAS_W - 64);
     }
 
     // Telemetry row — altitude, speed, heading.
-    ctx.font = '32px ui-monospace, "JetBrains Mono", Menlo, monospace';
+    ctx.font = '30px ui-monospace, "JetBrains Mono", Menlo, monospace';
     ctx.fillStyle = t.fg;
     const altStr = a.onGround ? 'GND' : `${a.altFt.toLocaleString()} ft`;
     const spdStr = a.groundSpeedKt !== null ? `${Math.round(a.groundSpeedKt)} kt` : '—';
     const hdgStr = a.trackDeg !== null ? `${Math.round(a.trackDeg)}°` : '—';
-    ctx.fillText(`${altStr}   ${spdStr}   ${hdgStr}`, 32, 144);
+    fitText(ctx, `${altStr}   ${spdStr}   ${hdgStr}`, 32, 132, CANVAS_W - 64);
+
+    const details: string[] = [];
+    if (a.verticalRateFpm !== null) details.push(`${Math.round(a.verticalRateFpm)} fpm`);
+    if (a.squawk) details.push(`sq ${a.squawk}`);
+    if (a.apAltMcpFt !== null) details.push(`MCP ${a.apAltMcpFt.toLocaleString()}`);
+    if (a.apModes?.length) details.push(a.apModes.slice(0, 3).join('/'));
+    if (details.length) {
+      ctx.fillStyle = t.fgSoft;
+      ctx.font = '22px ui-monospace, "JetBrains Mono", Menlo, monospace';
+      fitText(ctx, details.join(' · '), 32, 176, CANVAS_W - 64);
+    }
 
     // Emergency badge — visually distinct.
     if (a.emergency) {
       ctx.fillStyle = t.emergency;
       ctx.font = 'bold 24px ui-monospace, monospace';
-      ctx.fillText(`! ${a.emergency.toUpperCase()}`, 32, 200);
+      fitText(ctx, `! ${a.emergency.toUpperCase()}`, 32, 212, CANVAS_W - 64);
     }
 
     this.texture.needsUpdate = true;
@@ -168,9 +223,32 @@ export class XrBillboard {
   dispose(): void {
     this.unsubscribeTheme();
     this.sprite.parent?.remove(this.sprite);
+    this.leader.parent?.remove(this.leader);
+    this.leader.geometry.dispose();
+    this.leaderMaterial.dispose();
     this.material.dispose();
     this.texture.dispose();
   }
+}
+
+function billboardKey(a: Aircraft): string {
+  return [
+    a.hex,
+    a.callsign ?? '',
+    a.registration ?? '',
+    a.typeCode ?? '',
+    a.operator ?? '',
+    a.altFt,
+    a.onGround ? 'g' : 'a',
+    a.groundSpeedKt ?? '',
+    a.trackDeg ?? '',
+    a.verticalRateFpm ?? '',
+    a.squawk ?? '',
+    a.emergency ?? '',
+    a.apAltMcpFt ?? '',
+    a.apModes?.join('/') ?? '',
+    a.military ? 'm' : '',
+  ].join('|');
 }
 
 // ── small drawing helpers ──────────────────────────────────────────────
@@ -192,6 +270,24 @@ function withAlpha(color: string, alpha: number): string {
     return `rgba(${nums[0]}, ${nums[1]}, ${nums[2]}, ${alpha})`;
   }
   return color;
+}
+
+function fitText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+): void {
+  if (ctx.measureText(text).width <= maxWidth) {
+    ctx.fillText(text, x, y);
+    return;
+  }
+  let clipped = text;
+  while (clipped.length > 1 && ctx.measureText(`${clipped}...`).width > maxWidth) {
+    clipped = clipped.slice(0, -1);
+  }
+  ctx.fillText(`${clipped}...`, x, y);
 }
 
 function roundRect(
